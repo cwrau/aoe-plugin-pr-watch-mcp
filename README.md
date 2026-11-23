@@ -22,7 +22,7 @@ a review, a comment, CI turning red, a conflict, a merge.
 
 ## Requirements
 
-- AoE v1.20.0 or newer (plugin `api_version` 16), with the plugin's
+- AoE v1.24.0 or newer (plugin `api_version` 25, for the lazy session pane), with the plugin's
   `session.read` and `session.message` capabilities granted.
 - Go, in the version `go.mod` names: `aoe plugin install` builds the worker
   from source.

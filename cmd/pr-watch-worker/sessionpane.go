@@ -1,20 +1,58 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/cwrau/aoe-plugin-pr-watch-mcp/internal/registry"
 )
 
 const sessionPaneSlot = "pane"
 const sessionPaneID = "pr_pane"
+const sessionPaneTitle = "PR Watch"
 
 // maxSessionPaneBytes is the largest pane payload pushed. The host rejects a
 // pane over 64KB outright, which silently freezes it at its last accepted
 // state, so the budget keeps a margin for the host's own normalization.
 const maxSessionPaneBytes = 56 * 1024
+
+// paneRenderTimeout bounds one registry read for a lazy pane render, inside
+// the host's own 5 second wait.
+const paneRenderTimeout = 4 * time.Second
+
+// sessionPaneRenderer answers the host's ui.pane.render for the session
+// pane: that session's registrations, read fresh from the registry. A session
+// with nothing to show gets a one-line note instead of an error, as the host
+// would show an error for it.
+func sessionPaneRenderer(store *registry.Store) func(paneID, sessionID string) (any, error) {
+	return func(paneID, sessionID string) (any, error) {
+		if paneID != sessionPaneID {
+			return nil, fmt.Errorf("unknown pane %q", paneID)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), paneRenderTimeout)
+		defer cancel()
+		regs, err := store.List(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list registrations: %w", err)
+		}
+		var mine []registry.Registration
+		for _, r := range regs {
+			if r.SessionID == sessionID {
+				mine = append(mine, r)
+			}
+		}
+		if p, ok := buildSessionPanePayload(mine); ok {
+			return p, nil
+		}
+		return panePayload{
+			Title:  sessionPaneTitle,
+			Blocks: []any{noteBlock{Kind: "note", Text: "This session watches no PR or MR."}},
+		}, nil
+	}
+}
 
 type dividerBlock struct {
 	Kind string `json:"kind"`
@@ -159,7 +197,7 @@ func renderSessionPane(regs []registry.Registration, hideFinishedDesc, hideAllDe
 		children = append(children, sessionPaneBlocks(r)...)
 	}
 	return panePayload{
-		Title:           "PR Watch",
+		Title:           sessionPaneTitle,
 		DefaultLocation: "right",
 		Blocks:          children,
 	}

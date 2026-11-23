@@ -4,9 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/cwrau/aoe-plugin-pr-watch-mcp/internal/registry"
 )
 
 func TestHostRPCSendWritesOneJSONLine(t *testing.T) {
@@ -326,5 +332,147 @@ func TestHostRPCListSessionsPropagatesErrors(t *testing.T) {
 	h.replyErr = true
 	if _, err := h.rpc.ListSessions(t.Context()); err == nil {
 		t.Error("ListSessions() error = nil on an RPC error, want it propagated")
+	}
+}
+
+func paneRenderLine(id int, sessionID string) []byte {
+	return fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%d,"method":"ui.pane.render","params":{"id":"pr_pane","session_id":%q}}`, id, sessionID)
+}
+
+// TestSessionPaneRendererBuildsTheSessionsPane: the lazy pane's content is
+// that session's registrations, rendered from the registry on request.
+func TestSessionPaneRendererBuildsTheSessionsPane(t *testing.T) {
+	store, err := registry.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("registry.Open() error = %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Now()
+	for _, r := range []registry.Registration{
+		{PRURL: "https://github.com/o/r/pull/1", SessionID: "sess1", Provider: "github", Title: "mine", NextDueAt: now, CreatedAt: now},
+		{PRURL: "https://github.com/o/r/pull/2", SessionID: "sess2", Provider: "github", Title: "theirs", NextDueAt: now, CreatedAt: now},
+	} {
+		if err := store.Add(t.Context(), r); err != nil {
+			t.Fatalf("Add() error = %v", err)
+		}
+	}
+	render := sessionPaneRenderer(store)
+
+	got, err := render(sessionPaneID, "sess1")
+	if err != nil {
+		t.Fatalf("render() error = %v", err)
+	}
+	raw, _ := json.Marshal(got)
+	if !strings.Contains(string(raw), "mine") || strings.Contains(string(raw), "theirs") {
+		t.Errorf("pane = %s, want only sess1's PR", raw)
+	}
+
+	if _, err := render("other_pane", "sess1"); err == nil {
+		t.Error("render(other_pane) error = nil, want an unknown pane error")
+	}
+
+	empty, err := render(sessionPaneID, "nothing-watched")
+	if err != nil {
+		t.Fatalf("render(session without watches) error = %v", err)
+	}
+	raw, _ = json.Marshal(empty)
+	if !strings.Contains(string(raw), `"blocks"`) {
+		t.Errorf("pane = %s, want a pane with a blocks array even with nothing watched", raw)
+	}
+}
+
+// TestHostRPCPaneRenderRepliesWithTheRenderedPane: the host asks for a lazy
+// pane's content with a request and waits for the result.
+func TestHostRPCPaneRenderRepliesWithTheRenderedPane(t *testing.T) {
+	var buf bytes.Buffer
+	h := newHostRPC(&buf)
+	var gotID, gotSession string
+	h.onPaneRender = func(id, sessionID string) (any, error) {
+		gotID, gotSession = id, sessionID
+		return panePayload{Title: "PR Watch", Blocks: []any{dividerBlock{Kind: "divider"}}}, nil
+	}
+
+	h.handleInboundLine(paneRenderLine(7, "sess-1"))
+	h.renders.Wait()
+
+	if gotID != "pr_pane" || gotSession != "sess-1" {
+		t.Errorf("handler got (%q, %q), want (pr_pane, sess-1)", gotID, gotSession)
+	}
+	var msg struct {
+		ID     int            `json:"id"`
+		Result map[string]any `json:"result"`
+		Error  any            `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &msg); err != nil {
+		t.Fatalf("decode reply: %v (%q)", err, buf.String())
+	}
+	if msg.ID != 7 || msg.Error != nil || msg.Result["title"] != "PR Watch" {
+		t.Errorf("reply = %+v, want id 7 with the pane as result", msg)
+	}
+}
+
+func TestHostRPCPaneRenderFailureRepliesWithAnError(t *testing.T) {
+	var buf bytes.Buffer
+	h := newHostRPC(&buf)
+	h.onPaneRender = func(string, string) (any, error) { return nil, errors.New("registry down") }
+
+	h.handleInboundLine(paneRenderLine(8, "sess-1"))
+	h.renders.Wait()
+
+	var msg struct {
+		ID    int `json:"id"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &msg); err != nil {
+		t.Fatalf("decode reply: %v (%q)", err, buf.String())
+	}
+	if msg.ID != 8 || !strings.Contains(msg.Error.Message, "registry down") {
+		t.Errorf("reply = %+v, want an error naming the failure", msg)
+	}
+}
+
+func TestHostRPCPaneRenderWithoutAHandlerIsMethodNotFound(t *testing.T) {
+	var buf bytes.Buffer
+	h := newHostRPC(&buf)
+
+	h.handleInboundLine(paneRenderLine(9, "sess-1"))
+
+	if !strings.Contains(buf.String(), "-32601") {
+		t.Errorf("reply = %q, want method-not-found", buf.String())
+	}
+}
+
+// TestHostRPCPushSessionPaneSendsOnlyAStub: a lazy pane's pushed state is a
+// stub, the content rides on ui.pane.render instead of every ui-state poll.
+func TestHostRPCPushSessionPaneSendsOnlyAStub(t *testing.T) {
+	var buf bytes.Buffer
+	h := newHostRPC(&buf)
+
+	if err := h.pushSessionPane("sess-1"); err != nil {
+		t.Fatalf("pushSessionPane() error = %v", err)
+	}
+
+	var msg struct {
+		Params struct {
+			Slot      string         `json:"slot"`
+			ID        string         `json:"id"`
+			SessionID string         `json:"session_id"`
+			Payload   map[string]any `json:"payload"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &msg); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	p := msg.Params
+	if p.Slot != "pane" || p.ID != "pr_pane" || p.SessionID != "sess-1" {
+		t.Errorf("params = %+v, want pane/pr_pane for sess-1", p)
+	}
+	if _, has := p.Payload["blocks"]; has {
+		t.Errorf("payload = %v, want a stub without blocks", p.Payload)
+	}
+	if p.Payload["title"] != "PR Watch" {
+		t.Errorf("payload title = %v, want PR Watch", p.Payload["title"])
 	}
 }

@@ -57,7 +57,20 @@ type hostRPC struct {
 	// raw summary (absent for a "deleted" event). It runs on the stdin loop,
 	// so it must not block.
 	onSessionLifecycle func(kind, sessionID string, summary json.RawMessage)
+
+	// onPaneRender, when set, answers the host's ui.pane.render request for
+	// a lazy pane (api_version 25): it returns the pane's content for the
+	// session. The host waits for the reply (5 seconds), so it runs on its
+	// own goroutine.
+	onPaneRender func(paneID, sessionID string) (any, error)
+
+	// renders tracks in-flight ui.pane.render answers, so a test can wait
+	// for the reply.
+	renders sync.WaitGroup
 }
+
+// paneRenderMethod is the request the host sends to render a lazy pane.
+const paneRenderMethod = "ui.pane.render"
 
 type rpcError struct {
 	Code    int             `json:"code"`
@@ -218,6 +231,10 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 			}
 			return
 		}
+		if env.Method == paneRenderMethod && h.onPaneRender != nil {
+			h.renders.Go(func() { h.handlePaneRender(*env.ID, env.Params) })
+			return
+		}
 		_ = h.writeMessage(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      *env.ID,
@@ -227,6 +244,29 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 			},
 		})
 	}
+}
+
+// handlePaneRender answers one ui.pane.render request with the pane's
+// content, or a JSON-RPC error the host shows as "cannot be rendered".
+func (h *hostRPC) handlePaneRender(id int, params json.RawMessage) {
+	var p struct {
+		ID        string `json:"id"`
+		SessionID string `json:"session_id"`
+	}
+	var pane any
+	err := json.Unmarshal(params, &p)
+	if err == nil {
+		pane, err = h.onPaneRender(p.ID, p.SessionID)
+	}
+	if err != nil {
+		_ = h.writeMessage(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"error":   map[string]any{"code": -32000, "message": fmt.Sprintf("render pane: %v", err)},
+		})
+		return
+	}
+	_ = h.writeMessage(map[string]any{"jsonrpc": "2.0", "id": id, "result": pane})
 }
 
 func (h *hostRPC) handleSessionStatusChanged(params json.RawMessage) {
@@ -277,13 +317,16 @@ func (h *hostRPC) removeRowBadge(sessionID string) error {
 	})
 }
 
-// pushSessionPane pushes one session's in-session pane state.
-func (h *hostRPC) pushSessionPane(sessionID string, payload panePayload) error {
+// pushSessionPane pushes one session's in-session pane stub. The pane is
+// lazy: the stub only says it exists, and the content is rendered on the
+// host's ui.pane.render request, so it does not ride in every ui-state poll.
+// Pushing the stub again makes an open pane re-render.
+func (h *hostRPC) pushSessionPane(sessionID string) error {
 	return h.send("ui.state.set", map[string]any{
 		"slot":       sessionPaneSlot,
 		"id":         sessionPaneID,
 		"session_id": sessionID,
-		"payload":    payload,
+		"payload":    panePayload{Title: sessionPaneTitle, DefaultLocation: "right"},
 	})
 }
 

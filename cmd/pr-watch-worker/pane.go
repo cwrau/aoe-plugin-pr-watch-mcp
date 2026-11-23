@@ -12,7 +12,7 @@ import (
 type panePayload struct {
 	Title           string `json:"title"`
 	DefaultLocation string `json:"default_location,omitempty"`
-	Blocks          []any  `json:"blocks"`
+	Blocks          []any  `json:"blocks,omitempty"`
 }
 
 type rowBlock struct {

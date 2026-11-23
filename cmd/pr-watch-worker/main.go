@@ -194,6 +194,7 @@ func main() {
 	discovery := newDiscoveryTrigger(discoveryDebounce)
 	rpc.onSessionIdle = discovery.Add
 	rpc.onSessionLifecycle = lifecycleHandler(aoe, logger)
+	rpc.onPaneRender = sessionPaneRenderer(store)
 
 	// Both read via config.get, whose reply the stdin loop below delivers,
 	// so they must run off that loop.
@@ -351,8 +352,8 @@ func pushUIState(ctx context.Context, store *registry.Store, aoe *aoeclient.Clie
 			logger.Warn("remove row badge", "session_id", sessionID, "error", err)
 		}
 
-		if payload, ok := buildSessionPanePayload(regsBySession[sessionID]); ok {
-			if err := rpc.pushSessionPane(sessionID, payload); err != nil {
+		if _, ok := buildSessionPanePayload(regsBySession[sessionID]); ok {
+			if err := rpc.pushSessionPane(sessionID); err != nil {
 				logger.Warn("push session pane", "session_id", sessionID, "error", err)
 			}
 		} else if err := rpc.removeSessionPane(sessionID); err != nil {
