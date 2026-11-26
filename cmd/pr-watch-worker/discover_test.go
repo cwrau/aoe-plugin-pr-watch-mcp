@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"slices"
 	"testing"
+	"time"
 )
 
 // gitCheckoutWithRemote creates a bare-bones git checkout with origin set
@@ -195,10 +196,77 @@ func TestGitRemoteResolverProbesTheGitLabCredentialOncePerHost(t *testing.T) {
 	}
 }
 
-// TestGitRemoteResolverCachesNegativeResolution guards the same caching
-// for an unconfigured host — repeatedly probing a host that will never
-// answer differently is exactly the waste this cache exists to avoid.
-func TestGitRemoteResolverCachesNegativeResolution(t *testing.T) {
+func TestGitRemoteResolverPicksUpAnOriginAddedLater(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "-b", "resolver-test-branch", dir).CombinedOutput(); err != nil {
+		t.Skipf("git init failed (%v): %s — skipping, git not usable in this environment", err, out)
+	}
+	r := &gitRemoteResolver{glabTokenFunc: func(context.Context, string) (string, error) { return "glab-token", nil }}
+	if _, _, _, ok := r.Resolve(context.Background(), dir); ok {
+		t.Fatal("Resolve() ok = true without an origin remote, want false")
+	}
+
+	if out, err := exec.Command("git", "-C", dir, "remote", "add", "origin", "https://gitlab.corp.example/team/project.git").CombinedOutput(); err != nil {
+		t.Fatalf("git remote add failed (%v): %s", err, out)
+	}
+
+	prov, remoteKey, _, ok := r.Resolve(context.Background(), dir)
+	if !ok || prov != "gitlab" || remoteKey != "gitlab.corp.example/team/project" {
+		t.Errorf("Resolve() = (%q, %q, %v), want (gitlab, gitlab.corp.example/team/project, true)", prov, remoteKey, ok)
+	}
+}
+
+func TestGitRemoteResolverRetriesAFailedCredentialProbeAfterAWhile(t *testing.T) {
+	dir := gitCheckoutWithRemote(t, "https://gitlab.corp.example/team/project.git")
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	token := ""
+	var probes int
+	r := &gitRemoteResolver{
+		glabTokenFunc: func(context.Context, string) (string, error) {
+			probes++
+			return token, nil
+		},
+		now: func() time.Time { return now },
+	}
+	if _, _, _, ok := r.Resolve(context.Background(), dir); ok {
+		t.Fatal("Resolve() ok = true without a credential, want false")
+	}
+
+	token = "glab-token"
+	now = now.Add(credentialRetryAfter - time.Second)
+	if _, _, _, ok := r.Resolve(context.Background(), dir); ok || probes != 1 {
+		t.Errorf("before the retry time: ok = %v, probes = %d, want false and 1", ok, probes)
+	}
+
+	now = now.Add(time.Second)
+	if _, _, _, ok := r.Resolve(context.Background(), dir); !ok || probes != 2 {
+		t.Errorf("at the retry time: ok = %v, probes = %d, want true and 2", ok, probes)
+	}
+}
+
+func TestGitRemoteResolverForgetsAProbeCutShortByItsContext(t *testing.T) {
+	dir := gitCheckoutWithRemote(t, "https://gitlab.corp.example/team/project.git")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &gitRemoteResolver{glabTokenFunc: func(probeCtx context.Context, _ string) (string, error) {
+		if ctx.Err() == nil {
+			cancel()
+		}
+		if err := probeCtx.Err(); err != nil {
+			return "", err
+		}
+		return "glab-token", nil
+	}}
+	if _, _, _, ok := r.Resolve(ctx, dir); ok {
+		t.Fatal("Resolve() ok = true for a cancelled probe, want false")
+	}
+
+	if _, _, _, ok := r.Resolve(context.Background(), dir); !ok {
+		t.Error("Resolve() ok = false right after a cancelled probe, want a new probe to succeed")
+	}
+}
+
+func TestGitRemoteResolverDoesNotProbeAnUnconfiguredHostEveryTime(t *testing.T) {
 	dir := gitCheckoutWithRemote(t, "https://not-configured.example.com/team/project.git")
 	var probes int
 	r := &gitRemoteResolver{glabTokenFunc: func(context.Context, string) (string, error) {
@@ -212,7 +280,7 @@ func TestGitRemoteResolverCachesNegativeResolution(t *testing.T) {
 		}
 	}
 	if probes != 1 {
-		t.Errorf("glabTokenFunc calls = %d, want 1 (the negative result is cached too)", probes)
+		t.Errorf("glabTokenFunc calls = %d, want 1 until the retry time", probes)
 	}
 }
 

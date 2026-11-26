@@ -6,54 +6,39 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cwrau/aoe-plugin-pr-watch-mcp/internal/provider"
 )
 
-// remoteIdentity is one checkout's resolved provider identity — cached by
-// gitRemoteResolver per source_path, since a checkout's own remote (unlike
-// its branch) essentially never changes for the lifetime of a worktree.
 type remoteIdentity struct {
 	provider  string
 	remoteKey string
-	ok        bool // false caches a negative resolution too (no origin, non-git-forge remote, or unconfigured glab host) — see Resolve's doc comment
+	ok        bool
 }
 
-// gitRemoteResolver implements scheduler.RemoteResolver: shells `git remote
-// get-url origin` for the checkout at sourcePath (local, no rate-limit
-// cost — same category as aoe's own workspace-repo discovery this worker
-// already relies on for the checkout list itself), then classifies the
-// remote. An exact github.com host is GitHub; anything else is only
-// treated as GitLab if glabTokenFunc actually resolves a credential for
-// it — there's no way to recognize an arbitrary self-hosted GitLab
-// instance purely from its URL shape (unlike github.com), so "is a
-// credential configured for this host" is the same signal
-// provider.GitLabChecker.TokenFunc already uses to decide a host is real,
-// reused here rather than duplicated.
-//
-// The resolved (provider, remoteKey) is cached per source_path for the
-// worker's whole lifetime — confirmed live that without this, discoverTick
-// re-ran `glab config get token` (a real subprocess, ~300ms warm, ~2s
-// cold — nothing like a plain `git` call) once per GitLab checkout on
-// *every* tick, even though the same handful of hosts answer identically
-// every time; 16 checkouts on one host alone cost ~5s of pure sequential
-// subprocess spawning per 15s tick before this cache existed. The
-// tradeoff: a checkout whose `origin` remote is later changed by hand (or
-// a host that only gets a glab credential configured after this worker
-// already cached "not configured" for it) won't be picked up without a
-// worker restart — deliberate, since remotes essentially never change for
-// a worktree's lifetime in practice, same "resolved once, cached forever"
-// call already made for provider.GitHubChecker.SelfLogin /
-// GitLabChecker.SelfUsername.
+const credentialRetryAfter = 5 * time.Minute
+
+type hostCredential struct {
+	found   bool
+	retryAt time.Time
+}
+
 type gitRemoteResolver struct {
 	glabTokenFunc func(ctx context.Context, host string) (string, error)
+	now           func() time.Time
 
-	mu     sync.Mutex
-	cache  map[string]remoteIdentity
-	extras map[string]extraRemotes
-	// hasCredential caches, per host, whether glabTokenFunc found a
-	// credential: many checkouts share a host, and each probe forks glab.
-	hasCredential map[string]bool
+	mu          sync.Mutex
+	cache       map[string]remoteIdentity
+	extras      map[string]extraRemotes
+	credentials map[string]hostCredential
+}
+
+func (r *gitRemoteResolver) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 // extraRemotes is ExtraRemotes' cached answer for one checkout.
@@ -62,10 +47,6 @@ type extraRemotes struct {
 	owners []string
 }
 
-// Resolve reads the checkout's current branch live every call (cheap, and
-// — unlike the remote — genuinely changes often, see gitCurrentBranch's
-// doc comment on aoe's own branch metadata going stale), but only resolves
-// the remote identity itself on a cache miss.
 func (r *gitRemoteResolver) Resolve(ctx context.Context, sourcePath string) (prov, remoteKey, branch string, ok bool) {
 	branch, err := gitCurrentBranch(ctx, sourcePath)
 	if err != nil || branch == "" {
@@ -75,7 +56,9 @@ func (r *gitRemoteResolver) Resolve(ctx context.Context, sourcePath string) (pro
 	id, hit := r.cached(sourcePath)
 	if !hit {
 		id = r.resolveIdentity(ctx, sourcePath)
-		r.store(sourcePath, id)
+		if id.ok {
+			r.store(sourcePath, id)
+		}
 	}
 	if !id.ok {
 		return "", "", "", false
@@ -242,24 +225,25 @@ func isBitbucketCloudHost(host string) bool {
 	return false
 }
 
-// credentialFor reports whether a GitLab credential is configured for host,
-// asking glabTokenFunc once per host.
 func (r *gitRemoteResolver) credentialFor(ctx context.Context, host string) bool {
 	r.mu.Lock()
-	known, hit := r.hasCredential[host]
+	known, hit := r.credentials[host]
 	r.mu.Unlock()
-	if hit {
-		return known
+	if hit && (known.found || r.clock().Before(known.retryAt)) {
+		return known.found
 	}
 	token, err := r.glabTokenFunc(ctx, host)
-	has := err == nil && token != ""
-	r.mu.Lock()
-	if r.hasCredential == nil {
-		r.hasCredential = make(map[string]bool)
+	found := err == nil && token != ""
+	if !found && ctx.Err() != nil {
+		return false
 	}
-	r.hasCredential[host] = has
-	r.mu.Unlock()
-	return has
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.credentials == nil {
+		r.credentials = make(map[string]hostCredential)
+	}
+	r.credentials[host] = hostCredential{found: found, retryAt: r.clock().Add(credentialRetryAfter)}
+	return found
 }
 
 func (r *gitRemoteResolver) cached(sourcePath string) (remoteIdentity, bool) {
