@@ -326,8 +326,11 @@ func (s *Scheduler) finishDiscovery(ctx context.Context, t registry.AutoDiscover
 			CIBucket:  "none",
 			NextDueAt: now,
 			CreatedAt: now,
-			// Whatever the PR already shows is visible on it; only changes ping.
-			SilentFirstPoll: true,
+			// What an older PR already shows is visible on it, so only changes
+			// ping. A just-opened one is most likely this session's own, and a
+			// check that failed before discovery is news to it.
+			SilentFirstPoll:        true,
+			ReportFreshOnFirstPoll: true,
 		}
 		if err := s.Store.Add(ctx, reg); err != nil {
 			s.log().Error("auto-register discovered PR", "pr_url", prURL, "session_id", t.SessionID, "error", err)

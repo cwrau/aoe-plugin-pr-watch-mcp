@@ -9,7 +9,7 @@ The watch is a background worker, independent of this session: it survives resta
 
 Registering is usually unnecessary: the worker auto-discovers the open PR/MR on a session's own git checkout (any branch, forks included) within seconds of the session going idle. Call register only for instant coverage, an events filter, or a PR/MR that is not on the session's own branch.
 
-A new watch starts silent: its first poll is recorded as the baseline without a ping, so only changes after registration arrive (register's report_existing asks for the existing activity as a one-time ping).
+A new watch starts silent: its first poll is recorded as the baseline without a ping, so only changes after registration arrive (register's report_existing asks for the existing activity as a one-time ping). One exception: an auto-discovered PR/MR opened less than an hour before discovery reports what its first poll finds, e.g. an already failing check.
 
 Pings arrive as user messages starting with the ref: "[pr-watch] owner/repo#42: <event>" (GitHub; Bitbucket Cloud reads "workspace/repo#42") or "[pr-watch] group/project!17: <event>" (GitLab). Several changes in one poll arrive as "[pr-watch] <ref>, N changes:" with one "- <event>" bullet per change; updates for several PRs/MRs of one session arrive as "[pr-watch] N updates:" with one blank-line-separated section per PR/MR. Handle every bullet and section separately. A ref marked "(merged)" or "(closed)" is a finished PR still watched for late REVIEW/COMMENT events.
 
@@ -50,7 +50,7 @@ events restricts which kinds ping the session: REVIEW, REVIEW_DISMISSED, COMMENT
 
 persona: "author" (default) for watching your own PR/MR, "reviewer" when you review someone else's. A reviewer is pinged about reviews, comments, new commits (PUSH), review requests for you, draft changes, resolved threads and the merge, but not about CI, conflicts or the merge queue, and its row badge shows just the PR and a review chip that reads "in progress" until you have approved. An explicit events list overrides the persona's default set. Never narrow the filter unprompted; use it when told to be quiet until e.g. the merge (["MERGED"]).
 
-A new watch starts silent: the first poll only records what the PR/MR already has (reviews, comments, failing CI, conflict) as the baseline, and only later changes ping. Set report_existing to get that existing activity as a one-time ping instead. Auto-discovered watches always start silent.
+A new watch starts silent: the first poll only records what the PR/MR already has (reviews, comments, failing CI, conflict) as the baseline, and only later changes ping. Set report_existing to get that existing activity as a one-time ping instead. Auto-discovered watches start silent too, except on a PR/MR opened less than an hour before discovery, whose first poll pings what it finds.
 
 Idempotent per URL and session: registering again refreshes it and replaces the events filter. Other sessions watching the same URL keep independent registrations. The watch persists after merge or close for 30 days so late reviews still arrive.`
 

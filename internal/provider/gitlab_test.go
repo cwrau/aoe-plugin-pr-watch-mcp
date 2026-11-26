@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestParseGitLabMRURL(t *testing.T) {
@@ -177,6 +178,30 @@ func TestGitLabCheckerBlockedFromDetailedMergeStatus(t *testing.T) {
 	}
 	if !result.Blocked {
 		t.Error("Check() result.Blocked = false, want true when detailed_merge_status is merge_request_blocked")
+	}
+}
+
+func TestGitLabCheckerReportsWhenTheMRWasCreated(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v4/projects/team%2Fproject/merge_requests/17", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": "opened", "created_at": "2026-05-29T08:00:00.123Z"})
+	})
+	mux.HandleFunc("/api/v4/projects/team%2Fproject/merge_requests/17/approvals", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"approved_by": []map[string]any{}})
+	})
+	mux.HandleFunc("/api/v4/projects/team%2Fproject/merge_requests/17/discussions", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := &GitLabChecker{HTTPClient: srv.Client(), TokenFunc: func(context.Context, string) (string, error) { return "test-token", nil }, apiBaseOverride: srv.URL}
+	result, _, err := c.Check(t.Context(), "https://gitlab.corp.example/team/project/-/merge_requests/17")
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if want := time.Date(2026, 5, 29, 8, 0, 0, 123e6, time.UTC); !result.CreatedAt.Equal(want) {
+		t.Errorf("CreatedAt = %v, want %v", result.CreatedAt, want)
 	}
 }
 

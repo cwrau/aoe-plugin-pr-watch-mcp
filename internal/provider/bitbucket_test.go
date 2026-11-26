@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseBitbucketPRURL(t *testing.T) {
@@ -121,6 +122,19 @@ func TestBitbucketCheckerBasics(t *testing.T) {
 	}
 	if !slices.Equal(res.RequestedReviewers, []string{"rev1", "rev2"}) {
 		t.Errorf("RequestedReviewers = %v", res.RequestedReviewers)
+	}
+}
+
+func TestBitbucketCheckerReportsWhenThePRWasCreated(t *testing.T) {
+	f := &bitbucketFake{pr: openPR(), self: account("me")}
+	f.pr["created_on"] = "2026-05-29T08:00:00.123456+00:00"
+
+	res, _, err := f.checker(f.server(t), "", "tok").Check(t.Context(), bbURL)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if want := time.Date(2026, 5, 29, 8, 0, 0, 123456e3, time.UTC); !res.CreatedAt.Equal(want) {
+		t.Errorf("CreatedAt = %v, want %v", res.CreatedAt, want)
 	}
 }
 

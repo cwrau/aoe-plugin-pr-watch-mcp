@@ -148,6 +148,7 @@ const githubPullRequestFieldsQuery = `      state
       title
       body
       headRefOid
+      createdAt
       mergedAt
       mergeable
       mergeQueueEntry { state position }
@@ -172,6 +173,7 @@ type githubPullRequestFields struct {
 	Title           string `json:"title"`
 	Body            string `json:"body"`
 	HeadRefOid      string `json:"headRefOid"`
+	CreatedAt       string `json:"createdAt"`
 	MergedAt        string `json:"mergedAt"`
 	Mergeable       string `json:"mergeable"` // "MERGEABLE" | "CONFLICTING" | "UNKNOWN" (not yet computed)
 	MergeQueueEntry *struct {
@@ -408,6 +410,7 @@ func buildCheckResult(pr githubPullRequestFields) CheckResult {
 		ConflictUnknown: pr.Mergeable == "UNKNOWN",
 		HeadSHA:         pr.HeadRefOid,
 		IsDraft:         pr.IsDraft,
+		CreatedAt:       parseRFC3339OrZero(pr.CreatedAt),
 	}
 	for _, n := range pr.ReviewRequests.Nodes {
 		if n.RequestedReviewer.Login != "" {

@@ -30,37 +30,41 @@ type Registration struct {
 	// Store.FirstPollSilent): the first poll then records the PR's existing
 	// activity as the baseline without pinging about it. Applied when the row
 	// is inserted, never when an existing one is refreshed.
-	SilentFirstPoll     bool
-	PRURL               string
-	SessionID           string
-	Provider            string // "github" | "gitlab"
-	ReviewCount         int
-	CIBucket            string
-	CIWasFailing        bool     // sticky: CI was seen failing and hasn't been seen succeeding since; what CI_RECOVERED fires on
-	CIDetail            string   // e.g. the failing check/job name; empty if not applicable/unknown
-	CIHref              string   // link to the relevant job, or failing that the pipeline/run itself; empty if unknown
-	ReviewHref          string   // link to the latest review/comment; empty if unknown
-	UnresolvedThreadIDs []string // IDs of threads unresolved as of the last check; compared by identity so a same-window resolve+new-thread can't hide the new one
-	TopLevelCommentIDs  []string // IDs of top-level PR/MR conversation comments seen as of the last check; compared by identity, same reasoning as UnresolvedThreadIDs
-	LatestCommentHref   string   // link to the most recent top-level comment; empty if none
-	LatestReviewState   string   // e.g. "APPROVED", "CHANGES_REQUESTED", "COMMENTED"; empty if no review yet (also empty for a DISMISSED review — treated the same as no review)
-	LatestReviewer      string   // empty if no review yet
-	LatestReviewAt      time.Time
-	Title               string // empty until the first successful check populates it
-	Description         string // the PR/MR body; empty until the first successful check populates it, or if the provider returned none
-	Status              string // one of the Status* constants; see their doc comments
-	NextDueAt           time.Time
-	Archived            bool
-	CreatedAt           time.Time
-	MergedAt            time.Time // zero unless Status == StatusMerged
-	HasConflict         bool      // true if the PR/MR can't currently be merged due to a conflict with its target branch
-	MergeQueueState     string    // GitHub merge queue entry state; empty if not in a merge queue
-	MergeQueuePosition  int       // this entry's position in the merge queue; meaningless when MergeQueueState == ""
-	Blocked             bool      // GitLab only: true if blocked on an unmerged merge request dependency
-	DismissedReviewHref string    // ReviewHref of a review dismiss_review couldn't clear on GitHub itself (re-requested or local-only); the scheduler hides a poll result whose ReviewHref still matches this instead of letting it resurface. Empty if nothing is suppressed.
-	ThreadCommentIDs    []string  // IDs of the comments in unresolved threads as of the last check; compared by identity to spot a reply in an existing thread
-	ThreadCommentsKnown bool      // false until a first check has stored ThreadCommentIDs: without a baseline every existing reply would look new
-	EventFilter         []string  // provider.Event Kind values (e.g. "MERGED") this session wants notified; empty/nil means every kind. Set at register time; a later register call for the same (pr_url, session_id) with a different filter just replaces it.
+	SilentFirstPoll bool
+	// ReportFreshOnFirstPoll, also an input to Add only, narrows
+	// SilentFirstPoll: a PR/MR that was only just opened when the watch began
+	// reports its first poll after all (see Store.FirstPollReportsFresh).
+	ReportFreshOnFirstPoll bool
+	PRURL                  string
+	SessionID              string
+	Provider               string // "github" | "gitlab"
+	ReviewCount            int
+	CIBucket               string
+	CIWasFailing           bool     // sticky: CI was seen failing and hasn't been seen succeeding since; what CI_RECOVERED fires on
+	CIDetail               string   // e.g. the failing check/job name; empty if not applicable/unknown
+	CIHref                 string   // link to the relevant job, or failing that the pipeline/run itself; empty if unknown
+	ReviewHref             string   // link to the latest review/comment; empty if unknown
+	UnresolvedThreadIDs    []string // IDs of threads unresolved as of the last check; compared by identity so a same-window resolve+new-thread can't hide the new one
+	TopLevelCommentIDs     []string // IDs of top-level PR/MR conversation comments seen as of the last check; compared by identity, same reasoning as UnresolvedThreadIDs
+	LatestCommentHref      string   // link to the most recent top-level comment; empty if none
+	LatestReviewState      string   // e.g. "APPROVED", "CHANGES_REQUESTED", "COMMENTED"; empty if no review yet (also empty for a DISMISSED review — treated the same as no review)
+	LatestReviewer         string   // empty if no review yet
+	LatestReviewAt         time.Time
+	Title                  string // empty until the first successful check populates it
+	Description            string // the PR/MR body; empty until the first successful check populates it, or if the provider returned none
+	Status                 string // one of the Status* constants; see their doc comments
+	NextDueAt              time.Time
+	Archived               bool
+	CreatedAt              time.Time
+	MergedAt               time.Time // zero unless Status == StatusMerged
+	HasConflict            bool      // true if the PR/MR can't currently be merged due to a conflict with its target branch
+	MergeQueueState        string    // GitHub merge queue entry state; empty if not in a merge queue
+	MergeQueuePosition     int       // this entry's position in the merge queue; meaningless when MergeQueueState == ""
+	Blocked                bool      // GitLab only: true if blocked on an unmerged merge request dependency
+	DismissedReviewHref    string    // ReviewHref of a review dismiss_review couldn't clear on GitHub itself (re-requested or local-only); the scheduler hides a poll result whose ReviewHref still matches this instead of letting it resurface. Empty if nothing is suppressed.
+	ThreadCommentIDs       []string  // IDs of the comments in unresolved threads as of the last check; compared by identity to spot a reply in an existing thread
+	ThreadCommentsKnown    bool      // false until a first check has stored ThreadCommentIDs: without a baseline every existing reply would look new
+	EventFilter            []string  // provider.Event Kind values (e.g. "MERGED") this session wants notified; empty/nil means every kind. Set at register time; a later register call for the same (pr_url, session_id) with a different filter just replaces it.
 
 	// Persona is who the session is on this PR/MR (PersonaAuthor, the default
 	// when empty, or PersonaReviewer). It only sets what is notified and shown
@@ -421,7 +425,7 @@ func (s *Store) Add(ctx context.Context, r Registration) error {
 		INSERT INTO registrations (pr_url, session_id, provider, review_count, ci_bucket, ci_detail, ci_href, review_href, unresolved_thread_ids, top_level_comment_ids, latest_comment_href, latest_review_state, latest_reviewer, latest_review_at, title, description, status, next_due_at, archived, created_at, merged_at, has_conflict, merge_queue_state, merge_queue_position, blocked, dismissed_review_href, event_filter, silent_first_poll, persona, subscription_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(pr_url, session_id) DO UPDATE SET next_due_at = excluded.next_due_at, status = excluded.status, event_filter = excluded.event_filter, persona = excluded.persona
-	`, r.PRURL, r.SessionID, r.Provider, r.ReviewCount, r.CIBucket, r.CIDetail, r.CIHref, r.ReviewHref, marshalStrings(r.UnresolvedThreadIDs), marshalStrings(r.TopLevelCommentIDs), r.LatestCommentHref, r.LatestReviewState, r.LatestReviewer, unixOrZero(r.LatestReviewAt), r.Title, r.Description, StatusWatching, r.NextDueAt.Unix(), boolToInt(r.Archived), r.CreatedAt.Unix(), unixOrZero(r.MergedAt), boolToInt(r.HasConflict), r.MergeQueueState, r.MergeQueuePosition, boolToInt(r.Blocked), r.DismissedReviewHref, marshalStrings(r.EventFilter), boolToInt(r.SilentFirstPoll), r.Persona, r.SubscriptionID)
+	`, r.PRURL, r.SessionID, r.Provider, r.ReviewCount, r.CIBucket, r.CIDetail, r.CIHref, r.ReviewHref, marshalStrings(r.UnresolvedThreadIDs), marshalStrings(r.TopLevelCommentIDs), r.LatestCommentHref, r.LatestReviewState, r.LatestReviewer, unixOrZero(r.LatestReviewAt), r.Title, r.Description, StatusWatching, r.NextDueAt.Unix(), boolToInt(r.Archived), r.CreatedAt.Unix(), unixOrZero(r.MergedAt), boolToInt(r.HasConflict), r.MergeQueueState, r.MergeQueuePosition, boolToInt(r.Blocked), r.DismissedReviewHref, marshalStrings(r.EventFilter), firstPollMode(r), r.Persona, r.SubscriptionID)
 	if err != nil {
 		return fmt.Errorf("add registration: %w", err)
 	}
@@ -441,6 +445,39 @@ func (s *Store) FirstPollSilent(ctx context.Context, prURL, sessionID string) (b
 		return false, fmt.Errorf("first poll silent: %w", err)
 	}
 	return silent != 0, nil
+}
+
+// The values of the silent_first_poll column.
+const (
+	firstPollReports           = 0
+	firstPollSilent            = 1
+	firstPollSilentUnlessFresh = 2
+)
+
+func firstPollMode(r Registration) int {
+	switch {
+	case !r.SilentFirstPoll:
+		return firstPollReports
+	case r.ReportFreshOnFirstPoll:
+		return firstPollSilentUnlessFresh
+	default:
+		return firstPollSilent
+	}
+}
+
+// FirstPollReportsFresh reports whether the still pending silent first poll
+// of prURL's registration for sessionID is to ping anyway if the PR/MR turns
+// out to be freshly opened. Absent rows report false.
+func (s *Store) FirstPollReportsFresh(ctx context.Context, prURL, sessionID string) (bool, error) {
+	var mode int
+	err := s.db.QueryRowContext(ctx, `SELECT silent_first_poll FROM registrations WHERE pr_url = ? AND session_id = ?`, prURL, sessionID).Scan(&mode)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("first poll reports fresh: %w", err)
+	}
+	return mode == firstPollSilentUnlessFresh, nil
 }
 
 // ClearFirstPollSilent ends the silent first poll: from here on the

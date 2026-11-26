@@ -87,6 +87,7 @@ type gitlabMRResponse struct {
 	State               string `json:"state"`
 	Title               string `json:"title"`
 	Description         string `json:"description"`
+	CreatedAt           string `json:"created_at"`
 	MergedAt            string `json:"merged_at"`
 	HasConflicts        bool   `json:"has_conflicts"`
 	DetailedMergeStatus string `json:"detailed_merge_status"` // "merge_request_blocked" means blocked on an unmerged MR dependency (Premium/Ultimate feature; always some other value on Free)
@@ -255,7 +256,7 @@ func (c *GitLabChecker) Check(ctx context.Context, mrURL string) (CheckResult, R
 	}
 	mrData := mr.(*gitlabMRResponse)
 
-	result := CheckResult{State: mapGitLabState(mrData.State), Title: mrData.Title, Description: mrData.Description, HasConflict: mrData.HasConflicts, Blocked: mrData.DetailedMergeStatus == "merge_request_blocked", HeadSHA: mrData.SHA, IsDraft: mrData.Draft}
+	result := CheckResult{State: mapGitLabState(mrData.State), Title: mrData.Title, Description: mrData.Description, HasConflict: mrData.HasConflicts, Blocked: mrData.DetailedMergeStatus == "merge_request_blocked", HeadSHA: mrData.SHA, IsDraft: mrData.Draft, CreatedAt: parseRFC3339OrZero(mrData.CreatedAt)}
 	for _, r := range mrData.Reviewers {
 		result.RequestedReviewers = append(result.RequestedReviewers, r.Username)
 	}

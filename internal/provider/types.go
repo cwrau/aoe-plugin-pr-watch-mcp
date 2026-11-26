@@ -56,6 +56,7 @@ type CheckResult struct {
 	TopLevelCommentIDs      []string          // IDs of top-level PR/MR conversation comments (the Conversation tab, not inline review threads — e.g. a bot's walkthrough summary); empty if none
 	LatestCommentHref       string            // link to the most recent top-level comment; empty if none
 	LatestCommentAuthor     string            // login/username of the most recent top-level comment's author; empty if none — used for self-authored-event suppression, same as LatestReviewer
+	CreatedAt               time.Time         // when the PR/MR was opened; zero if the provider did not say
 	MergedAt                time.Time         // zero unless State == "merged"
 	HasConflict             bool              // true if the PR/MR can't currently be merged due to a conflict with its target branch
 	ConflictUnknown         bool              // true while the provider has not computed mergeability yet (GitHub "UNKNOWN", after the target branch moved): HasConflict is then no verdict, so the last known value stands

@@ -117,6 +117,56 @@ func TestSilentFirstPollSavesBaselineWithoutPinging(t *testing.T) {
 	}
 }
 
+// An auto-discovered watch on a PR younger than freshPRWindow reports what its
+// first poll finds: the session most likely just opened it, so a red check
+// is news. An older PR, or one of unknown age, starts silent.
+func TestFirstPollOfAFreshlyOpenedDiscoveredPRPings(t *testing.T) {
+	tests := []struct {
+		name      string
+		age       time.Duration // 0 = the provider reported no creation time
+		reports   bool          // ReportFreshOnFirstPoll
+		wantPings int
+	}{
+		{name: "fresh PR", age: 10 * time.Minute, reports: true, wantPings: 1},
+		{name: "old PR", age: 2 * time.Hour, reports: true},
+		{name: "unknown age", reports: true},
+		{name: "fresh PR on a watch that is simply silent", age: 10 * time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openTestStore(t)
+			now := time.Now()
+			reg := registry.Registration{
+				PRURL: "https://github.com/o/r/pull/1", SessionID: "sess1", Provider: "github",
+				CIBucket: "none", NextDueAt: now.Add(-time.Second), CreatedAt: now,
+				SilentFirstPoll: true, ReportFreshOnFirstPoll: tt.reports,
+			}
+			if err := store.Add(ctx, reg); err != nil {
+				t.Fatal(err)
+			}
+			result := provider.CheckResult{State: "open", CIBucket: "failure", HasConflict: true}
+			if tt.age != 0 {
+				result.CreatedAt = now.Add(-tt.age)
+			}
+			gh := &fakeGitHubChecker{results: map[string]provider.CheckResult{reg.PRURL: result}}
+			notify := &fakeNotifier{}
+			sched := &Scheduler{Store: store, GitHub: gh, Sessions: alwaysLiveSessions(), Notify: notify}
+
+			if err := sched.Tick(ctx); err != nil {
+				t.Fatalf("Tick() error = %v", err)
+			}
+
+			if len(notify.sent) != tt.wantPings {
+				t.Fatalf("notify.sent = %q, want %d ping(s)", notify.sent, tt.wantPings)
+			}
+			if silent, _ := store.FirstPollSilent(ctx, reg.PRURL, "sess1"); silent {
+				t.Error("the silent flag is still set after the first poll")
+			}
+		})
+	}
+}
+
 // When the worker cannot tell who it is, self-authored pings get through, so
 // the failure must be visible in the log rather than swallowed at debug level.
 func TestSelfIdentityFailureIsLoggedAsAWarning(t *testing.T) {

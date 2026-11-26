@@ -200,6 +200,7 @@ type bitbucketPR struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	Draft       bool   `json:"draft"`
+	CreatedOn   string `json:"created_on"`
 	UpdatedOn   string `json:"updated_on"`
 	Source      struct {
 		Commit struct {
@@ -274,6 +275,7 @@ func (c *BitbucketChecker) Check(ctx context.Context, prURL string) (CheckResult
 		Description: pr.Description,
 		HeadSHA:     pr.Source.Commit.Hash,
 		IsDraft:     pr.Draft,
+		CreatedAt:   parseRFC3339OrZero(pr.CreatedOn),
 	}
 	for _, r := range pr.Reviewers {
 		result.RequestedReviewers = append(result.RequestedReviewers, r.name())

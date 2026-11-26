@@ -219,6 +219,9 @@ func TestDiscoverTickFindsOpenGitLabMR(t *testing.T) {
 	if silent, err := store.FirstPollSilent(ctx, "https://gitlab.corp.example/team/project/-/merge_requests/9", "sess1"); err != nil || !silent {
 		t.Errorf("FirstPollSilent() = (%v, %v), want true: a discovered PR's existing activity is not pinged", silent, err)
 	}
+	if fresh, err := store.FirstPollReportsFresh(ctx, "https://gitlab.corp.example/team/project/-/merge_requests/9", "sess1"); err != nil || !fresh {
+		t.Errorf("FirstPollReportsFresh() = (%v, %v), want true: a just-opened discovered PR is reported", fresh, err)
+	}
 }
 
 func TestDiscoverTickKeepsProbingWhenNoOpenPRYet(t *testing.T) {

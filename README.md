@@ -203,7 +203,9 @@ What stays silent on purpose:
 - **A new watch's existing activity.** The first poll of a new watch is only
   recorded as the baseline, because what a PR already has is visible on it.
   `register` takes `report_existing: true` to get it as a one-time ping.
-  Auto-discovered watches always start silent.
+  Auto-discovered watches start silent too, with one exception: a PR/MR opened
+  less than an hour before it was discovered pings what the first poll finds
+  (a check that already failed, a conflict, early reviews and comments).
 - **Comments matching a comment filter** (see below).
 
 Pings carry a one-line summary only, never the review text or the failing

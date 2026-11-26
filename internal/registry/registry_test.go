@@ -1149,6 +1149,33 @@ func TestSilentFirstPollIsSetOnInsertOnlyAndCleared(t *testing.T) {
 	}
 }
 
+func TestFirstPollReportsFreshIsStoredAndClearedWithTheSilentFlag(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	plain := Registration{PRURL: "https://github.com/o/r/pull/1", SessionID: "s1", Provider: "github", NextDueAt: time.Now(), CreatedAt: time.Now(), SilentFirstPoll: true}
+	fresh := plain
+	fresh.SessionID, fresh.ReportFreshOnFirstPoll = "s2", true
+	for _, r := range []Registration{plain, fresh} {
+		if err := s.Add(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for session, want := range map[string]bool{"s1": false, "s2": true, "absent": false} {
+		if got, err := s.FirstPollReportsFresh(ctx, plain.PRURL, session); err != nil || got != want {
+			t.Errorf("FirstPollReportsFresh(%s) = (%v, %v), want %v", session, got, err, want)
+		}
+	}
+	if silent, _ := s.FirstPollSilent(ctx, fresh.PRURL, "s2"); !silent {
+		t.Error("FirstPollSilent() = false for a silent-unless-fresh watch, want true")
+	}
+	if err := s.ClearFirstPollSilent(ctx, fresh.PRURL, "s2"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.FirstPollReportsFresh(ctx, fresh.PRURL, "s2"); got {
+		t.Error("FirstPollReportsFresh() = true after Clear, want false")
+	}
+}
+
 func TestPersonaAndReviewFlowStateRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)

@@ -562,6 +562,25 @@ func stateUpdateFromReg(reg registry.Registration, nextDueAt time.Time) registry
 // runs: diff against the last-seen state, send any resulting events
 // best-effort, then either mark a terminal PR resolved or persist the new
 // state and next due time.
+// freshPRWindow is how young a PR/MR must have been when its watch began for
+// a silent-unless-fresh first poll to ping what it finds.
+const freshPRWindow = time.Hour
+
+// reportsAsFresh reports whether reg's first poll pings despite starting
+// silent: the watch asks for it and the PR/MR was opened within
+// freshPRWindow of the watch. The age is taken at registration, not now, so a
+// first poll delayed by a snooze or an API error still counts.
+func (s *Scheduler) reportsAsFresh(ctx context.Context, reg registry.Registration, result provider.CheckResult) bool {
+	if result.CreatedAt.IsZero() || reg.CreatedAt.Sub(result.CreatedAt) >= freshPRWindow {
+		return false
+	}
+	fresh, err := s.Store.FirstPollReportsFresh(ctx, reg.PRURL, reg.SessionID)
+	if err != nil {
+		s.log().Error("read first poll mode", "pr_url", reg.PRURL, "session_id", reg.SessionID, "error", err)
+	}
+	return fresh
+}
+
 func (s *Scheduler) finish(ctx context.Context, reg registry.Registration, result provider.CheckResult, interval time.Duration) {
 	if s.CommentFilters != nil {
 		result.ApplyCommentFilters(s.CommentFilters())
@@ -663,7 +682,7 @@ func (s *Scheduler) finish(ctx context.Context, reg registry.Registration, resul
 	if err != nil {
 		s.log().Error("read first poll flag", "pr_url", reg.PRURL, "session_id", reg.SessionID, "error", err)
 	}
-	if silentFirst {
+	if silentFirst && !s.reportsAsFresh(pctx, reg, result) {
 		if len(notifyEvents) > 0 {
 			s.log().Info("ping suppressed", "pr_url", reg.PRURL, "session_id", reg.SessionID, "reason", "baseline", "events", len(notifyEvents))
 		}
