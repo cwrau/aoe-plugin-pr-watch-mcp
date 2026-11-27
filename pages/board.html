@@ -137,6 +137,7 @@ const PROVIDERS = { github: "GH", gitlab: "GL", bitbucket: "BB" };
 let cards = { views: [] };
 let activeView = null;
 let userPicked = false;
+let lastReceived = "";
 const el = {
   tabs: document.getElementById("tabs"),
   board: document.getElementById("board"),
@@ -321,12 +322,17 @@ function render(payload) {
   renderTabs(views);
   const view = views.find((v) => v.id === activeView) || { columns: [] };
   const query = el.filter.value.trim().toLowerCase();
+  const sameView = el.board.dataset.view === view.id;
+  const left = el.board.scrollLeft;
+  const tops = new Map([...el.board.querySelectorAll(".col")].map((c) => [c.dataset.column, c.querySelector(".cards").scrollTop]));
   el.board.replaceChildren();
+  el.board.dataset.view = view.id || "";
   let shown = 0;
   for (const column of view.columns || []) {
     const columnCards = column.cards || [];
     const col = document.createElement("section");
     col.className = "col " + column.id;
+    col.dataset.column = column.id;
     const list = document.createElement("div");
     list.className = "cards";
     // Cards that do not match the filter are not rendered at all, rather than
@@ -345,7 +351,9 @@ function render(payload) {
     if (!matching) list.append(text("div", "empty", columnCards.length ? "No match." : "Nothing here."));
     col.append(head, list);
     el.board.append(col);
+    if (sameView) list.scrollTop = tops.get(column.id) || 0;
   }
+  if (sameView) el.board.scrollLeft = left;
   el.meta.textContent = shown + " shown" + (payload.dropped ? ", " + payload.dropped + " older finished left out" : "");
 }
 
@@ -357,6 +365,9 @@ async function refresh() {
       return;
     }
     el.notice.textContent = "";
+    const received = JSON.stringify(payload);
+    if (received === lastReceived) return;
+    lastReceived = received;
     cards = payload;
     render(payload);
   } catch (err) {
