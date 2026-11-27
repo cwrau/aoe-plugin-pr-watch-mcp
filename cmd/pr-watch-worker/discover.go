@@ -29,8 +29,6 @@ type gitRemoteResolver struct {
 	now           func() time.Time
 
 	mu          sync.Mutex
-	cache       map[string]remoteIdentity
-	extras      map[string]extraRemotes
 	credentials map[string]hostCredential
 }
 
@@ -41,25 +39,13 @@ func (r *gitRemoteResolver) clock() time.Time {
 	return time.Now()
 }
 
-// extraRemotes is ExtraRemotes' cached answer for one checkout.
-type extraRemotes struct {
-	keys   []string
-	owners []string
-}
-
 func (r *gitRemoteResolver) Resolve(ctx context.Context, sourcePath string) (prov, remoteKey, branch string, ok bool) {
 	branch, err := gitCurrentBranch(ctx, sourcePath)
 	if err != nil || branch == "" {
 		return "", "", "", false // empty on a detached HEAD — nothing to look a PR/MR up against
 	}
 
-	id, hit := r.cached(sourcePath)
-	if !hit {
-		id = r.resolveIdentity(ctx, sourcePath)
-		if id.ok {
-			r.store(sourcePath, id)
-		}
-	}
+	id := r.resolveIdentity(ctx, sourcePath)
 	if !id.ok {
 		return "", "", "", false
 	}
@@ -130,62 +116,41 @@ func gitRemoteNames(ctx context.Context, sourcePath string) []string {
 	})
 }
 
-// ExtraRemotes implements scheduler.ForkRemoteResolver. A fork checkout
-// pushes to origin (the fork) and opens its PR in a different remote's repo
-// (typically named upstream), so for a GitHub origin it names the GitHub
-// repos of the checkout's other remotes, plus the owners of every GitHub
-// remote including origin: the only head repos a PR found in one of those
-// other repos may come from. GitLab checkouts get nothing. Cached per
-// checkout for the worker's lifetime like the origin identity, for the same
-// reason (a worktree's remotes essentially never change, and each lookup is
-// a subprocess).
-func (r *gitRemoteResolver) ExtraRemotes(ctx context.Context, sourcePath string) ([]string, []string) {
-	r.mu.Lock()
-	cached, hit := r.extras[sourcePath]
-	r.mu.Unlock()
-	if hit {
-		return cached.keys, cached.owners
-	}
-
-	var found extraRemotes
+func (r *gitRemoteResolver) ExtraRemotes(ctx context.Context, sourcePath string) (keys, owners []string) {
 	originURL, err := gitRemoteOrigin(ctx, sourcePath)
-	if err == nil {
-		if owner, repo, ok := provider.ParseGitHubRemoteURL(originURL); ok {
-			originKey := owner + "/" + repo
-			found.owners = []string{owner}
-			for _, name := range gitRemoteNames(ctx, sourcePath) {
-				if name == "origin" {
-					continue
-				}
-				out, err := exec.CommandContext(ctx, "git", "-C", sourcePath, "remote", "get-url", "--", name).Output()
-				if err != nil {
-					continue
-				}
-				o, rp, ok := provider.ParseGitHubRemoteURL(strings.TrimSpace(string(out)))
-				if !ok {
-					continue
-				}
-				if !slices.ContainsFunc(found.owners, func(x string) bool { return strings.EqualFold(x, o) }) {
-					found.owners = append(found.owners, o)
-				}
-				key := o + "/" + rp
-				if !strings.EqualFold(key, originKey) && !slices.ContainsFunc(found.keys, func(x string) bool { return strings.EqualFold(x, key) }) {
-					found.keys = append(found.keys, key)
-				}
-			}
+	if err != nil {
+		return nil, nil
+	}
+	owner, repo, ok := provider.ParseGitHubRemoteURL(originURL)
+	if !ok {
+		return nil, nil
+	}
+	originKey := owner + "/" + repo
+	owners = []string{owner}
+	for _, name := range gitRemoteNames(ctx, sourcePath) {
+		if name == "origin" {
+			continue
+		}
+		out, err := exec.CommandContext(ctx, "git", "-C", sourcePath, "remote", "get-url", "--", name).Output()
+		if err != nil {
+			continue
+		}
+		o, rp, ok := provider.ParseGitHubRemoteURL(strings.TrimSpace(string(out)))
+		if !ok {
+			continue
+		}
+		if !slices.ContainsFunc(owners, func(x string) bool { return strings.EqualFold(x, o) }) {
+			owners = append(owners, o)
+		}
+		key := o + "/" + rp
+		if !strings.EqualFold(key, originKey) && !slices.ContainsFunc(keys, func(x string) bool { return strings.EqualFold(x, key) }) {
+			keys = append(keys, key)
 		}
 	}
-	if len(found.keys) == 0 {
-		found.owners = nil // nothing extra to probe, so nothing to filter
+	if len(keys) == 0 {
+		return nil, nil
 	}
-
-	r.mu.Lock()
-	if r.extras == nil {
-		r.extras = make(map[string]extraRemotes)
-	}
-	r.extras[sourcePath] = found
-	r.mu.Unlock()
-	return found.keys, found.owners
+	return keys, owners
 }
 
 func (r *gitRemoteResolver) resolveIdentity(ctx context.Context, sourcePath string) remoteIdentity {
@@ -244,22 +209,6 @@ func (r *gitRemoteResolver) credentialFor(ctx context.Context, host string) bool
 	}
 	r.credentials[host] = hostCredential{found: found, retryAt: r.clock().Add(credentialRetryAfter)}
 	return found
-}
-
-func (r *gitRemoteResolver) cached(sourcePath string) (remoteIdentity, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	id, ok := r.cache[sourcePath]
-	return id, ok
-}
-
-func (r *gitRemoteResolver) store(sourcePath string, id remoteIdentity) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.cache == nil {
-		r.cache = make(map[string]remoteIdentity)
-	}
-	r.cache[sourcePath] = id
 }
 
 // gitRemoteOrigin shells `git -C sourcePath remote get-url origin`, bounded

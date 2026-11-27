@@ -239,7 +239,7 @@ func (s *Scheduler) discoverGitHub(ctx context.Context, due []registry.AutoDisco
 		var prURL string
 		var foundOne bool
 		for _, q := range githubQueriesFor(t) {
-			if prURL, foundOne = found[provider.GitHubBranchKey(q.Owner, q.Repo, q.Branch)]; foundOne {
+			if prURL, foundOne = found[provider.GitHubBranchKey(q.Owner, q.Repo, q.Branch, q.HeadOwners...)]; foundOne {
 				break
 			}
 		}

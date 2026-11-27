@@ -1175,11 +1175,44 @@ func TestDiscoverBranchPRsFiltersByHeadOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiscoverBranchPRs() error = %v", err)
 	}
-	if got := results[GitHubBranchKey("up", "r", "feature-x")]; got != "https://github.com/up/r/pull/9" {
+	if got := results[GitHubBranchKey("up", "r", "feature-x", "me", "up")]; got != "https://github.com/up/r/pull/9" {
 		t.Errorf("up/r result = %q, want our own PR (#9, head owner matched case-insensitively), not the stranger's #3", got)
 	}
-	if got, ok := results[GitHubBranchKey("up", "other", "feature-x")]; ok {
+	if got, ok := results[GitHubBranchKey("up", "other", "feature-x", "me", "up")]; ok {
 		t.Errorf("up/other result = %q, want none: its only PR is a stranger's", got)
+	}
+}
+
+func TestDiscoverBranchPRsKeepsEachQuerysOwnHeadOwners(t *testing.T) {
+	nodes := `{"nodes": [
+		{"url": "https://github.com/up/r/pull/3", "headRepositoryOwner": {"login": "stranger"}},
+		{"url": "https://github.com/up/r/pull/9", "headRepositoryOwner": {"login": "me"}}
+	]}`
+	srv := dispatchGraphQLServer(t, map[string]string{
+		"pullRequests(headRefName:": `{"data": {
+			"repo0": {"branch0": ` + nodes + `, "branch1": ` + nodes + `, "branch2": ` + nodes + `},
+			"rateLimit": {"limit": 5000, "remaining": 4999, "resetAt": "2026-09-20T23:00:00Z"}
+		}}`,
+	})
+	defer srv.Close()
+
+	c := &GitHubChecker{HTTPClient: srv.Client(), Token: "t", BaseURL: srv.URL}
+	results, _, err := c.DiscoverBranchPRs(t.Context(), []GitHubBranchQuery{
+		{Owner: "up", Repo: "r", Branch: "feature-x", HeadOwners: []string{"up", "me"}},
+		{Owner: "up", Repo: "r", Branch: "feature-x", HeadOwners: []string{"up", "stranger"}},
+		{Owner: "up", Repo: "r", Branch: "feature-x", HeadOwners: []string{"up"}},
+	})
+	if err != nil {
+		t.Fatalf("DiscoverBranchPRs() error = %v", err)
+	}
+	if got := results[GitHubBranchKey("up", "r", "feature-x", "Me", "UP")]; got != "https://github.com/up/r/pull/9" {
+		t.Errorf("result for owners up+me = %q, want #9 whatever the owners' order and case", got)
+	}
+	if got := results[GitHubBranchKey("up", "r", "feature-x", "up", "stranger")]; got != "https://github.com/up/r/pull/3" {
+		t.Errorf("result for owners up+stranger = %q, want #3", got)
+	}
+	if got, ok := results[GitHubBranchKey("up", "r", "feature-x", "up")]; ok {
+		t.Errorf("result for owner up alone = %q, want none", got)
 	}
 }
 

@@ -740,11 +740,17 @@ type GitHubBranchQuery struct {
 	HeadOwners []string
 }
 
-// GitHubBranchKey is the map key DiscoverBranchPRs' result uses for one
-// query — exported so a caller can look a query back up in the result
-// without needing to reconstruct string formatting itself.
-func GitHubBranchKey(owner, repo, branch string) string {
-	return owner + "/" + repo + "@" + branch
+func GitHubBranchKey(owner, repo, branch string, headOwners ...string) string {
+	key := owner + "/" + repo + "@" + branch
+	if len(headOwners) == 0 {
+		return key
+	}
+	sorted := make([]string, len(headOwners))
+	for i, o := range headOwners {
+		sorted[i] = strings.ToLower(o)
+	}
+	slices.Sort(sorted)
+	return key + " " + strings.Join(sorted, " ")
 }
 
 // buildGitHubBranchDiscoveryQuery mirrors buildGitHubBatchQuery's repo-alias
@@ -791,7 +797,7 @@ func buildGitHubBranchDiscoveryQuery(items []GitHubBranchQuery) githubBatchQuery
 			branchVar := g.alias + branchAlias + "Ref"
 			varDecls = append(varDecls, "$"+branchVar+": String!")
 			variables[branchVar] = it.Branch
-			keyByAlias[g.alias+"."+branchAlias] = GitHubBranchKey(it.Owner, it.Repo, it.Branch)
+			keyByAlias[g.alias+"."+branchAlias] = GitHubBranchKey(it.Owner, it.Repo, it.Branch, it.HeadOwners...)
 			fmt.Fprintf(&body, "    %s: pullRequests(headRefName: $%s, states: [OPEN], first: 10) { nodes { url headRepositoryOwner { login } } }\n", branchAlias, branchVar)
 		}
 		body.WriteString("  }\n")
@@ -821,7 +827,7 @@ func (c *GitHubChecker) DiscoverBranchPRs(ctx context.Context, items []GitHubBra
 
 	ownersByKey := make(map[string][]string, len(items))
 	for _, it := range items {
-		ownersByKey[GitHubBranchKey(it.Owner, it.Repo, it.Branch)] = it.HeadOwners
+		ownersByKey[GitHubBranchKey(it.Owner, it.Repo, it.Branch, it.HeadOwners...)] = it.HeadOwners
 	}
 	results := make(map[string]string, len(items))
 	for alias, key := range bq.urlByAlias {

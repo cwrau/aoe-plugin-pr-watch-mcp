@@ -145,11 +145,6 @@ func TestGitRemoteResolverRejectsDetachedHEAD(t *testing.T) {
 	}
 }
 
-// TestGitRemoteResolverCachesGitLabTokenProbe is a regression test:
-// confirmed live — glab config get token cost ~300ms warm (~2s cold) per
-// call, and Resolve was calling it once per checkout on every single
-// tick, unconditionally. A repeat Resolve for the same source_path must
-// reuse the cached identity instead of re-probing.
 func TestGitRemoteResolverCachesGitLabTokenProbe(t *testing.T) {
 	dir := gitCheckoutWithRemote(t, "https://gitlab.corp.example/team/project.git")
 	var probes int
@@ -165,7 +160,7 @@ func TestGitRemoteResolverCachesGitLabTokenProbe(t *testing.T) {
 		}
 	}
 	if probes != 1 {
-		t.Errorf("glabTokenFunc calls = %d, want 1 (cached after the first Resolve)", probes)
+		t.Errorf("glabTokenFunc calls = %d, want 1 (the host's answer is cached)", probes)
 	}
 }
 
@@ -284,12 +279,7 @@ func TestGitRemoteResolverDoesNotProbeAnUnconfiguredHostEveryTime(t *testing.T) 
 	}
 }
 
-// TestGitRemoteResolverBranchStaysLiveAcrossCachedIdentity guards against
-// caching too much: the remote identity is cached, but the branch must
-// always be read fresh, since (unlike the remote) it changes often — that
-// was the whole point of resolving it here instead of trusting aoe's own
-// cached branch metadata.
-func TestGitRemoteResolverBranchStaysLiveAcrossCachedIdentity(t *testing.T) {
+func TestGitRemoteResolverFollowsABranchSwitch(t *testing.T) {
 	dir := gitCheckoutWithRemote(t, "git@github.com:cwrau/aoe-plugin-pr-watch-mcp.git")
 	r := &gitRemoteResolver{glabTokenFunc: func(context.Context, string) (string, error) { return "", nil }}
 
@@ -304,7 +294,7 @@ func TestGitRemoteResolverBranchStaysLiveAcrossCachedIdentity(t *testing.T) {
 
 	_, _, branch, ok = r.Resolve(context.Background(), dir)
 	if !ok || branch != "a-new-branch" {
-		t.Errorf("Resolve() branch = %q, ok = %v, want (a-new-branch, true) — branch must never come from the identity cache", branch, ok)
+		t.Errorf("Resolve() branch = %q, ok = %v, want (a-new-branch, true)", branch, ok)
 	}
 }
 
@@ -433,6 +423,35 @@ func TestGitRemoteResolverExtraRemotesIgnoresGitLabCheckouts(t *testing.T) {
 	r := &gitRemoteResolver{glabTokenFunc: func(context.Context, string) (string, error) { return "tok", nil }}
 	if keys, _ := r.ExtraRemotes(context.Background(), dir); len(keys) != 0 {
 		t.Errorf("keys = %v, want none: extra remotes are only probed for a GitHub origin", keys)
+	}
+}
+
+func TestGitRemoteResolverExtraRemotesPicksUpAForkAddedLater(t *testing.T) {
+	dir := gitCheckoutWithRemote(t, "https://github.com/Up/r")
+	r := &gitRemoteResolver{glabTokenFunc: func(context.Context, string) (string, error) { return "", nil }}
+	if _, owners := r.ExtraRemotes(context.Background(), dir); len(owners) != 0 {
+		t.Fatalf("owners = %v before the fork was added, want none", owners)
+	}
+
+	gitAddRemote(t, dir, "fork", "git@github.com:me/r.git")
+
+	keys, owners := r.ExtraRemotes(context.Background(), dir)
+	if !slices.Equal(keys, []string{"me/r"}) || !slices.Equal(owners, []string{"Up", "me"}) {
+		t.Errorf("keys, owners = %v, %v, want [me/r], [Up me]", keys, owners)
+	}
+}
+
+func TestGitRemoteResolverFollowsAChangedOrigin(t *testing.T) {
+	dir := gitCheckoutWithRemote(t, "https://github.com/Up/r")
+	r := &gitRemoteResolver{glabTokenFunc: func(context.Context, string) (string, error) { return "", nil }}
+	if _, key, _, ok := r.Resolve(context.Background(), dir); !ok || key != "Up/r" {
+		t.Fatalf("Resolve() = (%q, %v), want (Up/r, true)", key, ok)
+	}
+
+	gitIn(t, dir, "remote", "set-url", "origin", "git@github.com:me/r.git")
+
+	if _, key, _, ok := r.Resolve(context.Background(), dir); !ok || key != "me/r" {
+		t.Errorf("Resolve() = (%q, %v) after origin changed, want (me/r, true)", key, ok)
 	}
 }
 

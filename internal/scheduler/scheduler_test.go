@@ -69,10 +69,13 @@ func (f *fakeGitHubChecker) DiscoverBranchPRs(ctx context.Context, items []provi
 	if f.discoverErr != nil {
 		return nil, provider.RateBudget{}, f.discoverErr
 	}
-	if f.discovered == nil {
-		return map[string]string{}, f.discoverBudget, nil
+	out := map[string]string{}
+	for _, it := range items {
+		if url, ok := f.discovered[provider.GitHubBranchKey(it.Owner, it.Repo, it.Branch)]; ok {
+			out[provider.GitHubBranchKey(it.Owner, it.Repo, it.Branch, it.HeadOwners...)] = url
+		}
 	}
-	return f.discovered, f.discoverBudget, nil
+	return out, f.discoverBudget, nil
 }
 
 func (f *fakeGitHubChecker) SelfLogin(ctx context.Context) (string, error) {
