@@ -266,7 +266,7 @@ poll instead of pinging twice.
 
 **PR Board** is a dashboard page (button beside the top bar's search, or the
 command palette) that lays every watched PR/MR out as a card, in columns by
-state. It needs AoE 1.20 or newer. Two tabs, **Author** and **Reviewer**,
+state. Two tabs, **Author** and **Reviewer**,
 because the two need different things: a watch's persona decides the tab. A
 card sits in the first column of its tab that fits.
 
@@ -305,9 +305,14 @@ verdict, so a commented-only MR stays under *To review*).
 
 The tab opens on the first one with anything open until you pick one.
 Each card shows the PR/MR, its title, status chips and the session that
-watches it. Clicking a card opens that session: the dashboard sandboxes pages
-and they cannot open links, so each card has a "Copy link" button (shown on
-hover or focus) that copies the PR/MR URL for pasting. The page filters by text, refreshes every 10 seconds, and is read-only.
+watches it. Clicking a card opens that session. Ctrl+click, Cmd+click or a
+middle click asks for it in a new tab, which needs a dashboard whose page
+bridge understands `openSession`'s `newTab`; others open it in the same tab.
+Right-clicking a card opens the dashboard's session menu, including "Open in
+its own window", where the dashboard offers that menu to pages. The dashboard
+sandboxes pages and they cannot open links, so each card has a "Copy link"
+button (shown on hover or focus) that copies the PR/MR URL for pasting. The
+page filters by text, refreshes every 10 seconds, and is read-only.
 The host caps a page's state at 64 KiB, so the oldest finished cards are left
 out when there are very many; the header says how many.
 

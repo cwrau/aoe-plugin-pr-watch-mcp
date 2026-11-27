@@ -280,9 +280,18 @@ function renderCard(card, viewId, columnId) {
   if (card.threads) chips.append(chip(card.threads + " unresolved", "warn"));
   if (chips.children.length) node.append(chips);
   node.append(text("span", "session", "in " + (card.session_title || card.session)));
-  node.addEventListener("click", () => {
-    call("openSession", { id: card.session }).catch(() => {
+  const open = (newTab) => {
+    call("openSession", newTab ? { id: card.session, newTab: true } : { id: card.session }).catch(() => {
       el.notice.textContent = "Could not open the session.";
+    });
+  };
+  node.addEventListener("click", (event) => open(event.ctrlKey || event.metaKey));
+  node.addEventListener("mousedown", (event) => { if (event.button === 1) event.preventDefault(); });
+  node.addEventListener("auxclick", (event) => { if (event.button === 1) open(true); });
+  root.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    call("session.contextMenu", { id: card.session, x: event.clientX, y: event.clientY }).catch(() => {
+      el.notice.textContent = "Could not open the session menu.";
     });
   });
   return root;
