@@ -6,8 +6,8 @@
 id = "io.cwrau.pr-watch-mcp"
 name = "PR Watch"
 version = "0.2.0"
-api_version = 25
-aoe_version = ">=1.24.0, <2.0.0"
+api_version = 29
+aoe_version = ">=1.26.0, <2.0.0"
 description = "Persistent GitHub PR / GitLab MR / Bitbucket Cloud PR watcher: register once, get woken on review/CI/merge activity, even across session restarts."
 
 # net             - GitHub GraphQL/REST calls, GitLab REST calls, and the
@@ -80,10 +80,6 @@ entry = "pages/board.html"
 slot = "row-badge"
 id = "watched_badge"
 
-# Lazy (api_version >= 25, AoE 1.24): the worker pushes only a stub per
-# session and renders the list on the host's ui.pane.render request, so it
-# does not ride in every ui-state poll.
-#
 # In-session tool-window pane (opened from that session's own dock, same
 # pattern as the reference agent-of-empires.github plugin's pane): a plain
 # list of links straight to whatever that session is watching, with no

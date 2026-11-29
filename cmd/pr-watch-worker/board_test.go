@@ -452,9 +452,6 @@ func TestPushUIStateShowsNotifySubscriptionMatchesInTheNewColumn(t *testing.T) {
 	t.Error("the board page state was not pushed")
 }
 
-// TestManifestDeclaresTheSessionPaneLazy: the pane is rendered on demand
-// (ui.pane.render), which the host only offers from api_version 25 and AoE
-// 1.24.
 func TestManifestDeclaresTheSessionPaneLazy(t *testing.T) {
 	manifest, err := os.ReadFile("../../aoe-plugin.toml")
 	if err != nil {
@@ -464,11 +461,11 @@ func TestManifestDeclaresTheSessionPaneLazy(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^slot = "pane"\nid = "` + sessionPaneID + `"\nlazy = true$`).MatchString(text) {
 		t.Errorf("manifest does not declare pane %q with lazy = true", sessionPaneID)
 	}
-	if v := regexp.MustCompile(`(?m)^api_version = (\d+)`).FindStringSubmatch(text); v == nil || v[1] < "25" {
-		t.Errorf("api_version = %v, a lazy pane needs at least 25", v)
+	if v := regexp.MustCompile(`(?m)^api_version = (\d+)`).FindStringSubmatch(text); v == nil || v[1] < "29" {
+		t.Errorf("api_version = %v, a lazy pane needs at least 29", v)
 	}
-	if !strings.Contains(text, `aoe_version = ">=1.24.0, <2.0.0"`) {
-		t.Error("aoe_version does not require 1.24.0, the first host with lazy panes")
+	if !strings.Contains(text, `aoe_version = ">=1.26.0, <2.0.0"`) {
+		t.Error("aoe_version does not require 1.26.0")
 	}
 }
 
