@@ -34,7 +34,7 @@ func TestLoadSubscriptionBadgeInfos(t *testing.T) {
 	stopped.SessionID = "gone"
 	sid, _ := store.AddSubscription(ctx, stopped)
 	_, _ = store.StopSubscription(ctx, sid, "gone")
-	_ = store.RecordScan(ctx, nid, time.Now(), time.Now().Add(time.Minute), "boom")
+	_ = store.RecordScan(ctx, nid, 0, time.Now(), time.Now().Add(time.Minute), "boom")
 
 	infos, sessions, err := loadSubscriptionBadgeInfos(ctx, store)
 	if err != nil {

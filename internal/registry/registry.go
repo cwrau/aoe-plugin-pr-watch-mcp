@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -20,7 +21,7 @@ const (
 	StatusWatching = "watching" // scheduler actively polls this PR/MR
 	StatusMerged   = "merged"   // terminal: PR/MR was merged
 	StatusClosed   = "closed"   // terminal: PR/MR was closed without merging
-	StatusStopped  = "stopped"  // terminal: owning session unregistered it, or its session is gone
+	StatusStopped  = "stopped"
 )
 
 // Registration is one watched PR/MR: which session to wake, where its
@@ -77,9 +78,7 @@ type Registration struct {
 	RequestedReviewers []string
 	SelfReviewState    string // the worker's own account's latest review state; empty if none
 	SelfReviewSHA      string // the head commit that review was on, or the head first seen with it when the provider does not say
-	// SubscriptionID is the subscription that registered this watch, empty
-	// for one registered by hand. Set when the row is inserted, never changed.
-	SubscriptionID string
+	SubscriptionID     string
 	// Snoozed is set by the scheduler while a snooze gate holds the watch back,
 	// so its badge can say so. It is not an input to Add.
 	Snoozed bool
@@ -112,7 +111,8 @@ func (r Registration) EffectiveEventFilter() []string {
 }
 
 type Store struct {
-	db *sql.DB
+	db             *sql.DB
+	subscriptionMu sync.Mutex
 }
 
 // schema's primary key is the (pr_url, session_id) pair, not pr_url alone:
@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS registrations (
 	subscription_id TEXT NOT NULL DEFAULT '',
 	snoozed INTEGER NOT NULL DEFAULT 0,
 	self_review_sha TEXT NOT NULL DEFAULT '',
+	released_by_subscription INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (pr_url, session_id)
 );
 
@@ -186,7 +187,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 	last_scan_at INTEGER NOT NULL DEFAULT 0,
 	scanned INTEGER NOT NULL DEFAULT 0,
 	last_error TEXT NOT NULL DEFAULT '',
-	mode TEXT NOT NULL DEFAULT 'watch'
+	mode TEXT NOT NULL DEFAULT 'watch',
+	revision INTEGER NOT NULL DEFAULT 0
 );
 
 -- subscription_matches are the PRs/MRs a notify-mode subscription has told its
@@ -304,6 +306,7 @@ var columnMigrations = []string{
 	`ALTER TABLE registrations ADD COLUMN subscription_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE registrations ADD COLUMN snoozed INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE registrations ADD COLUMN self_review_sha TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE registrations ADD COLUMN released_by_subscription INTEGER NOT NULL DEFAULT 0`,
 }
 
 // autoDiscoveryColumnMigrations add the columns auto_discovery gained after
@@ -313,6 +316,7 @@ var autoDiscoveryColumnMigrations = []string{
 	`ALTER TABLE auto_discovery ADD COLUMN head_owners TEXT NOT NULL DEFAULT '[]'`,
 	// Columns subscriptions gained after the table first shipped.
 	`ALTER TABLE subscriptions ADD COLUMN mode TEXT NOT NULL DEFAULT 'watch'`,
+	`ALTER TABLE subscriptions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`,
 }
 
 func migrateAutoDiscoveryColumns(db *sql.DB) error {
@@ -424,7 +428,7 @@ func (s *Store) Add(ctx context.Context, r Registration) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO registrations (pr_url, session_id, provider, review_count, ci_bucket, ci_detail, ci_href, review_href, unresolved_thread_ids, top_level_comment_ids, latest_comment_href, latest_review_state, latest_reviewer, latest_review_at, title, description, status, next_due_at, archived, created_at, merged_at, has_conflict, merge_queue_state, merge_queue_position, blocked, dismissed_review_href, event_filter, silent_first_poll, persona, subscription_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(pr_url, session_id) DO UPDATE SET next_due_at = excluded.next_due_at, status = excluded.status, event_filter = excluded.event_filter, persona = excluded.persona
+		ON CONFLICT(pr_url, session_id) DO UPDATE SET next_due_at = excluded.next_due_at, status = excluded.status, event_filter = excluded.event_filter, persona = excluded.persona, released_by_subscription = 0
 	`, r.PRURL, r.SessionID, r.Provider, r.ReviewCount, r.CIBucket, r.CIDetail, r.CIHref, r.ReviewHref, marshalStrings(r.UnresolvedThreadIDs), marshalStrings(r.TopLevelCommentIDs), r.LatestCommentHref, r.LatestReviewState, r.LatestReviewer, unixOrZero(r.LatestReviewAt), r.Title, r.Description, StatusWatching, r.NextDueAt.Unix(), boolToInt(r.Archived), r.CreatedAt.Unix(), unixOrZero(r.MergedAt), boolToInt(r.HasConflict), r.MergeQueueState, r.MergeQueuePosition, boolToInt(r.Blocked), r.DismissedReviewHref, marshalStrings(r.EventFilter), firstPollMode(r), r.Persona, r.SubscriptionID)
 	if err != nil {
 		return fmt.Errorf("add registration: %w", err)
@@ -569,7 +573,7 @@ func (s *Store) SetMerged(ctx context.Context, prURL, sessionID string, mergedAt
 // mirrors the former RemoveOwnedBy's ownership semantics, but leaves the
 // row in place at a terminal status instead.
 func (s *Store) SetStatusOwnedBy(ctx context.Context, prURL, sessionID, status string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE registrations SET status = ? WHERE pr_url = ? AND session_id = ?`, status, prURL, sessionID)
+	res, err := s.db.ExecContext(ctx, `UPDATE registrations SET status = ?, released_by_subscription = 0 WHERE pr_url = ? AND session_id = ?`, status, prURL, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("set owned status: %w", err)
 	}
@@ -592,6 +596,9 @@ func (s *Store) StopAllOwnedBy(ctx context.Context, sessionID string) (int, erro
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("stop all owned: rows affected: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE registrations SET released_by_subscription = 0 WHERE session_id = ?`, sessionID); err != nil {
+		return 0, fmt.Errorf("stop all owned: %w", err)
 	}
 	return int(affected), nil
 }

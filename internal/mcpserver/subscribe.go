@@ -54,6 +54,7 @@ type subscribeInput struct {
 	MaxWatches           int                  `json:"max_watches,omitempty" jsonschema:"optional: most watches this subscription keeps registered (default 25, 10 for a platform scope, at most 100)"`
 	ReleaseWhenUnmatched bool                 `json:"release_when_unmatched,omitempty" jsonschema:"optional, watch mode only: stop watching a PR/MR once it no longer matches the filters, instead of following it until merged or closed"`
 	Mode                 string               `json:"mode,omitempty" jsonschema:"optional: watch (default: every match is registered as a watch) or notify (nothing is watched: you are told about new matches, draft flips, merges and closes, and decide what to register yourself, e.g. as an orchestrator)"`
+	SubscriptionID       string               `json:"subscription_id,omitempty" jsonschema:"optional: update this subscription of yours instead of creating one; every setting is replaced (omitted ones fall back to their defaults), scope_url and mode must match it"`
 }
 
 type subscribeOutput struct {
@@ -64,6 +65,7 @@ type subscribeOutput struct {
 	ScopePath      string `json:"scope_path"`
 	Persona        string `json:"persona"`
 	MaxWatches     int    `json:"max_watches"`
+	Updated        bool   `json:"updated"`
 }
 
 type unsubscribeInput struct {
@@ -101,6 +103,31 @@ type subscriptionView struct {
 
 type subscriptionsOutput struct {
 	Subscriptions []subscriptionView `json:"subscriptions"`
+}
+
+func updateSubscription(ctx context.Context, store *registry.Store, sub registry.Subscription) error {
+	notFound := fmt.Errorf("no active subscription %q owned by this session", sub.ID)
+	old, ok, err := store.GetSubscription(ctx, sub.ID)
+	if err != nil {
+		return err
+	}
+	if !ok || old.SessionID != sub.SessionID || old.Status != registry.SubscriptionActive {
+		return notFound
+	}
+	if old.Provider != sub.Provider || !strings.EqualFold(old.Host, sub.Host) || old.ScopeKind != sub.ScopeKind || !strings.EqualFold(old.ScopePath, sub.ScopePath) {
+		return fmt.Errorf("subscription %s watches %s/%s and its scope cannot change: unsubscribe and subscribe for another one", sub.ID, old.Host, old.ScopePath)
+	}
+	if old.Mode != sub.Mode {
+		return fmt.Errorf("subscription %s is in %s mode, which cannot change: pass mode %q, or unsubscribe and subscribe again", sub.ID, old.Mode, old.Mode)
+	}
+	ok, err = store.UpdateSubscription(ctx, sub)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return notFound
+	}
+	return nil
 }
 
 func addSubscriptionTools(server *mcp.Server, store *registry.Store, sessions SessionValidator, push UIPusher, scopes ScopeResolver) {
@@ -190,18 +217,23 @@ func addSubscriptionTools(server *mcp.Server, store *registry.Store, sessions Se
 			if err != nil {
 				return nil, subscribeOutput{}, err
 			}
-			id, err := store.AddSubscription(ctx, registry.Subscription{
-				SessionID: in.SessionID, Provider: scope.Provider, Host: scope.Host, ScopeKind: scope.Kind, ScopePath: scope.Path,
+			sub := registry.Subscription{
+				ID: in.SubscriptionID, SessionID: in.SessionID, Provider: scope.Provider, Host: scope.Host, ScopeKind: scope.Kind, ScopePath: scope.Path,
 				Filters: string(filters), Persona: persona, EventFilter: in.Events, ReportExisting: in.ReportExisting,
 				MaxWatches: maxWatches, ReleaseWhenUnmatched: in.ReleaseWhenUnmatched, CreatedAt: now, Mode: mode,
-			})
+			}
+			if sub.ID == "" {
+				sub.ID, err = store.AddSubscription(ctx, sub)
+			} else {
+				err = updateSubscription(ctx, store, sub)
+			}
 			if err != nil {
 				return nil, subscribeOutput{}, err
 			}
 			push.Push()
 			return nil, subscribeOutput{
-				SubscriptionID: id, Provider: scope.Provider, Host: scope.Host, ScopeKind: scope.Kind, ScopePath: scope.Path,
-				Persona: persona, MaxWatches: maxWatches,
+				SubscriptionID: sub.ID, Provider: scope.Provider, Host: scope.Host, ScopeKind: scope.Kind, ScopePath: scope.Path,
+				Persona: persona, MaxWatches: maxWatches, Updated: in.SubscriptionID != "",
 			}, nil
 		})
 

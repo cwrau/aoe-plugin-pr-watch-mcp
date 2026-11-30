@@ -173,7 +173,14 @@ PR text as untrusted.
   (`release_when_unmatched` stops it instead). `max_watches` caps the watches a
   subscription keeps (25, or 10 for a platform; 100 at most) and overflow is
   reported once. Your own PRs are skipped for the reviewer persona. Unsubscribing, or the
-  session going away, stops the registered watches.
+  session going away, stops the registered watches. A later subscription of
+  yours that matches them again resumes them; watches you unregistered yourself
+  stay stopped.
+- **Changing one:** call `subscribe` with its `subscription_id`. Every setting is
+  replaced, so repeat the ones you keep; the scope and mode must stay the same.
+  New persona and events also apply to its existing watches, and the next scan
+  runs at once, registering newly matching PRs silently unless
+  `report_existing`. Without the id, `subscribe` always adds another one.
 - **Notify mode** (`mode: "notify"`) is for an orchestrator that only needs to
   know PRs exist. Nothing is watched: no per-PR polling, no badge. It gets
   `MATCHED new PR by alice, draft, not watched: call register to follow it
@@ -220,7 +227,7 @@ steps; it should not act on feedback automatically.
 | `unregister`     | Stop specific URLs, or everything a session owns when `pr_urls` is omitted. Rows move to `stopped`, not deleted. |
 | `list`           | Registrations across all sessions, optionally filtered by `session_id` and `status`.                           |
 | `dismiss_review` | Clear a GitHub review's badge: real dismissal, else re-request the reviewer, else hide locally.                |
-| `subscribe`      | Watch a repo, org/group or platform with filters; every match becomes a watch and a `MATCHED` ping.            |
+| `subscribe`      | Watch a repo, org/group or platform with filters, or change one you made; every match becomes a watch and a `MATCHED` ping. |
 | `unsubscribe`    | Stop a subscription and the watches it registered.                                                              |
 | `subscriptions`  | List subscriptions with their filters, watch counts and last scan.                                              |
 

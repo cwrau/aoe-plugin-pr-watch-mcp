@@ -21,6 +21,7 @@ type fakeGitHubScan struct {
 	states     map[string]provider.PRState
 	statesErr  error
 	stateCalls [][]string
+	onSearch   func()
 }
 
 func (f *fakeGitHubScan) PullRequestStates(ctx context.Context, urls []string) (map[string]provider.PRState, error) {
@@ -39,6 +40,9 @@ func (f *fakeGitHubScan) PullRequestStates(ctx context.Context, urls []string) (
 
 func (f *fakeGitHubScan) SearchPullRequests(ctx context.Context, queries []string, limit int) (provider.ScanResult, error) {
 	f.queries = append(f.queries, queries)
+	if f.onSearch != nil {
+		f.onSearch()
+	}
 	return f.result, f.err
 }
 
@@ -195,6 +199,136 @@ func TestScanSkipsWhatTheSessionAlreadyHasOwnPRsAndFilteredOnes(t *testing.T) {
 	}
 	if len(sent) != 1 || strings.Contains(sent[0], "pull/1") || strings.Contains(sent[0], "#2") {
 		t.Errorf("sent %q", sent)
+	}
+}
+
+func TestScanResumesWatchesStoppedByAnEarlierSubscription(t *testing.T) {
+	st := newSubTest(t, "alice")
+	ctx := context.Background()
+	old := st.subscribe(nil)
+	st.gh.result.Matches = []provider.ScanMatch{ghMatch(1, "bob")}
+	st.scan()
+	if _, err := st.store.StopSubscription(ctx, old, "sess1"); err != nil {
+		t.Fatal(err)
+	}
+	id := st.subscribe(func(s *registry.Subscription) {
+		s.ReportExisting = true
+		s.Persona = registry.PersonaAuthor
+		s.EventFilter = []string{"CI"}
+	})
+
+	sent := st.scan()
+	url := "https://github.com/o/r/pull/1"
+	got := getReg(t, st.store, url, "sess1")
+	if got.Status != registry.StatusWatching || got.SubscriptionID != id || got.Persona != registry.PersonaAuthor || len(got.EventFilter) != 1 || got.EventFilter[0] != "CI" {
+		t.Errorf("registration = %+v, want it watched again with the new subscription's settings", got)
+	}
+	if silent, _ := st.store.FirstPollSilent(ctx, url, "sess1"); !silent {
+		t.Error("a resumed watch must take a fresh silent baseline")
+	}
+	if len(sent) != 1 || !strings.Contains(sent[0], "o/r#1: MATCHED") {
+		t.Errorf("sent %q, want the resumed match announced", sent)
+	}
+}
+
+func TestScanResumesAReleasedWatchThatMatchesAgain(t *testing.T) {
+	st := newSubTest(t, "alice")
+	st.subscribe(func(s *registry.Subscription) { s.ReleaseWhenUnmatched = true })
+	match := []provider.ScanMatch{ghMatch(1, "bob")}
+	st.gh.result.Matches = match
+	st.scan()
+	st.gh.result.Matches = nil
+	st.scan()
+	st.gh.result.Matches = match
+	sent := st.scan()
+	if got := getReg(t, st.store, "https://github.com/o/r/pull/1", "sess1"); got.Status != registry.StatusWatching {
+		t.Errorf("status = %q, want watching again", got.Status)
+	}
+	if len(sent) != 1 || !strings.Contains(sent[0], "o/r#1: MATCHED") {
+		t.Errorf("sent %q, want the returning match announced", sent)
+	}
+}
+
+func TestScanLeavesAWatchStoppedByHandAfterTheSubscriptionStoppedIt(t *testing.T) {
+	url := "https://github.com/o/r/pull/1"
+	for name, stop := range map[string]func(*subTest){
+		"one": func(st *subTest) {
+			if _, err := st.store.SetStatusOwnedBy(context.Background(), url, "sess1", registry.StatusStopped); err != nil {
+				st.t.Fatal(err)
+			}
+		},
+		"all": func(st *subTest) {
+			if _, err := st.store.StopAllOwnedBy(context.Background(), "sess1"); err != nil {
+				st.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newSubTest(t, "alice")
+			old := st.subscribe(nil)
+			st.gh.result.Matches = []provider.ScanMatch{ghMatch(1, "bob")}
+			st.scan()
+			if _, err := st.store.StopSubscription(context.Background(), old, "sess1"); err != nil {
+				t.Fatal(err)
+			}
+			stop(st)
+			st.subscribe(nil)
+			st.scan()
+			if got := getReg(t, st.store, url, "sess1"); got.Status != registry.StatusStopped {
+				t.Errorf("status = %q, want it to stay stopped", got.Status)
+			}
+		})
+	}
+}
+
+func TestScanCountsResumedWatchesAgainstTheCap(t *testing.T) {
+	st := newSubTest(t, "alice")
+	ctx := context.Background()
+	old := st.subscribe(nil)
+	st.gh.result.Matches = []provider.ScanMatch{ghMatch(1, "bob"), ghMatch(2, "bob")}
+	st.scan()
+	if _, err := st.store.StopSubscription(ctx, old, "sess1"); err != nil {
+		t.Fatal(err)
+	}
+	id := st.subscribe(func(s *registry.Subscription) { s.MaxWatches = 1 })
+	st.scan()
+	if n, _ := st.store.CountSubscriptionWatches(ctx, id); n != 1 {
+		t.Errorf("watches = %d, want the cap of 1", n)
+	}
+}
+
+func TestScanDiscardsResultsOfSettingsChangedWhileItSearched(t *testing.T) {
+	for name, change := range map[string]func(*subTest, string){
+		"updated": func(st *subTest, id string) {
+			ok, err := st.store.UpdateSubscription(context.Background(), registry.Subscription{ID: id, SessionID: "sess1", Filters: `{}`, Persona: registry.PersonaReviewer, MaxWatches: 25})
+			if err != nil || !ok {
+				st.t.Fatalf("UpdateSubscription() = (%v, %v)", ok, err)
+			}
+		},
+		"unsubscribed": func(st *subTest, id string) {
+			if _, err := st.store.StopSubscription(context.Background(), id, "sess1"); err != nil {
+				st.t.Fatal(err)
+			}
+		},
+	} {
+		for outcome, searchErr := range map[string]error{"found": nil, "failed": fmt.Errorf("github is down")} {
+			t.Run(name+" "+outcome, func(t *testing.T) {
+				st := newSubTest(t, "alice")
+				ctx := context.Background()
+				id := st.subscribe(nil)
+				st.gh.result.Matches = []provider.ScanMatch{ghMatch(1, "bob")}
+				st.gh.err = searchErr
+				st.gh.onSearch = func() { change(st, id) }
+				st.scan()
+				if _, exists, _ := st.store.Get(ctx, "https://github.com/o/r/pull/1", "sess1"); exists {
+					t.Error("a stale search registered a watch")
+				}
+				sub, _, _ := st.store.GetSubscription(ctx, id)
+				if sub.Scanned || sub.LastError != "" || !sub.LastScanAt.IsZero() {
+					t.Errorf("subscription = %+v, want the stale scan not recorded", sub)
+				}
+			})
+		}
 	}
 }
 
@@ -453,6 +587,32 @@ func TestNotifyModeLeavesPRsTheSessionAlreadyWatchesToTheirWatch(t *testing.T) {
 	}
 	if tracked, _ := st.store.TrackedMatches(ctx, id); len(tracked) != 1 {
 		t.Errorf("tracked = %v, want just #2", tracked)
+	}
+}
+
+func TestNotifyModeAnnouncesPRsWhoseWatchASubscriptionStopped(t *testing.T) {
+	st := newSubTest(t, "alice")
+	ctx := context.Background()
+	old := st.subscribe(nil)
+	st.gh.result = provider.ScanResult{Complete: true, Matches: []provider.ScanMatch{ghMatch(1, "bob"), ghMatch(2, "bob")}}
+	st.scan()
+	if _, err := st.store.StopSubscription(ctx, old, "sess1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.store.SetStatusOwnedBy(ctx, "https://github.com/o/r/pull/2", "sess1", registry.StatusStopped); err != nil {
+		t.Fatal(err)
+	}
+	id := st.notifySub(func(s *registry.Subscription) { s.ReportExisting = true })
+
+	sent := st.scan()
+	if len(sent) != 1 || !strings.Contains(sent[0], "o/r#1: MATCHED") || strings.Contains(sent[0], "#2") {
+		t.Errorf("sent %q, want only #1 announced: #2 was stopped by hand", sent)
+	}
+	if tracked, _ := st.store.TrackedMatches(ctx, id); len(tracked) != 1 {
+		t.Errorf("tracked = %v, want just #1", tracked)
+	}
+	if got := getReg(t, st.store, "https://github.com/o/r/pull/1", "sess1"); got.Status != registry.StatusStopped {
+		t.Errorf("notify mode resumed a watch: %+v", got)
 	}
 }
 

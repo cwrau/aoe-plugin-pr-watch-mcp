@@ -1266,7 +1266,7 @@ func TestSubscriptionRoundTripAndScanBookkeeping(t *testing.T) {
 	if len(due) != 1 || due[0].ID != id {
 		t.Fatalf("DueSubscriptions() = %+v, want the new one due at once", due)
 	}
-	if err := s.RecordScan(ctx, id, time.Now(), time.Now().Add(time.Hour), "boom"); err != nil {
+	if err := s.RecordScan(ctx, id, 0, time.Now(), time.Now().Add(time.Hour), "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if due, _ := s.DueSubscriptions(ctx, time.Now()); len(due) != 0 {
@@ -1276,7 +1276,7 @@ func TestSubscriptionRoundTripAndScanBookkeeping(t *testing.T) {
 	if got.LastError != "boom" || got.Scanned {
 		t.Errorf("after a failed scan: %+v, want the error kept and the first scan not counted", got)
 	}
-	if err := s.RecordScan(ctx, id, time.Now(), time.Now().Add(time.Hour), ""); err != nil {
+	if err := s.RecordScan(ctx, id, 0, time.Now(), time.Now().Add(time.Hour), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, _ = s.GetSubscription(ctx, id); !got.Scanned || got.LastError != "" {

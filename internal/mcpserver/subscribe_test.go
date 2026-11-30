@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -209,6 +210,86 @@ func TestSubscribeNotifyModeIsStoredAndValidated(t *testing.T) {
 		if s.ScopePath == "acme/other" && s.Mode != registry.SubscriptionModeWatch {
 			t.Errorf("default mode = %q, want watch", s.Mode)
 		}
+	}
+}
+
+func TestSubscribeWithAnIDUpdatesThatSubscriptionInPlace(t *testing.T) {
+	srv, store := subscribeServer(t, fakeScopeResolver{})
+	ctx := context.Background()
+	callTool(t, srv, "subscribe", map[string]any{
+		"scope_url": "https://github.com/acme/widgets", "session_id": "sess1", "max_watches": 5, "release_when_unmatched": true,
+		"filters": map[string]any{"review_requested": "me"},
+	})
+	before := onlySubscription(t, store)
+	if err := store.RecordScan(ctx, before.ID, before.Revision, time.Now(), time.Now().Add(time.Hour), ""); err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.Registration{PRURL: "https://github.com/acme/widgets/pull/1", SessionID: "sess1", Provider: "github", Persona: registry.PersonaReviewer, SubscriptionID: before.ID}
+	manual := registry.Registration{PRURL: "https://github.com/acme/widgets/pull/2", SessionID: "sess1", Provider: "github", Persona: registry.PersonaReviewer}
+	for _, r := range []registry.Registration{reg, manual} {
+		if err := store.Add(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := callTool(t, srv, "subscribe", map[string]any{
+		"subscription_id": before.ID, "scope_url": "https://github.com/Acme/Widgets", "session_id": "/home/u/.config/agent-of-empires/artifacts/sess1",
+		"persona": "author", "events": []string{"CI"}, "report_existing": true,
+		"filters": map[string]any{"assignee": "me"},
+	})
+
+	sub := onlySubscription(t, store)
+	if sub.ID != before.ID || sub.Persona != registry.PersonaAuthor || sub.MaxWatches != 25 || sub.ReleaseWhenUnmatched || !sub.ReportExisting || len(sub.EventFilter) != 1 {
+		t.Errorf("subscription = %+v, want it replaced under the same id with omitted fields back at their defaults", sub)
+	}
+	if strings.Contains(sub.Filters, "review_requested") || !strings.Contains(sub.Filters, "assignee") {
+		t.Errorf("filters = %s, want only the new ones", sub.Filters)
+	}
+	if sub.Scanned || sub.Revision == before.Revision {
+		t.Errorf("subscription = %+v, want a new revision awaiting a fresh first scan", sub)
+	}
+	if due, _ := store.DueSubscriptions(ctx, time.Now()); len(due) != 1 {
+		t.Errorf("due = %+v, want the updated subscription scanned at once", due)
+	}
+	if got, _, _ := store.Get(ctx, reg.PRURL, "sess1"); got.Persona != registry.PersonaAuthor || len(got.EventFilter) != 1 {
+		t.Errorf("derived watch = %+v, want the new persona and events", got)
+	}
+	if got, _, _ := store.Get(ctx, manual.PRURL, "sess1"); got.Persona != registry.PersonaReviewer || len(got.EventFilter) != 0 {
+		t.Errorf("manual watch = %+v, want it untouched", got)
+	}
+	if text := resultText(res); !strings.Contains(text, `"updated":true`) {
+		t.Errorf("result %q does not say it updated", text)
+	}
+}
+
+func TestSubscribeRejectsAnInvalidUpdate(t *testing.T) {
+	srv, store := subscribeServer(t, fakeScopeResolver{})
+	ctx := context.Background()
+	callTool(t, srv, "subscribe", map[string]any{"scope_url": "https://github.com/acme/widgets", "session_id": "sess1"})
+	sub := onlySubscription(t, store)
+	for name, mut := range map[string]func(map[string]any){
+		"unknown id":      func(m map[string]any) { m["subscription_id"] = "sub-nope" },
+		"another session": func(m map[string]any) { m["session_id"] = "sess2" },
+		"another scope":   func(m map[string]any) { m["scope_url"] = "https://github.com/acme/other" },
+		"wider scope":     func(m map[string]any) { m["scope_url"], m["filters"] = "https://github.com/acme", map[string]any{} },
+		"mode switch":     func(m map[string]any) { m["mode"] = "notify" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"subscription_id": sub.ID, "scope_url": "https://github.com/acme/widgets", "session_id": "sess1", "persona": "author"}
+			mut(in)
+			callToolExpectError(t, srv, "subscribe", in)
+		})
+	}
+	if got := onlySubscription(t, store); got.Persona != registry.PersonaReviewer || got.Revision != sub.Revision {
+		t.Errorf("a rejected update changed the subscription: %+v", got)
+	}
+
+	if _, err := store.StopSubscription(ctx, sub.ID, "sess1"); err != nil {
+		t.Fatal(err)
+	}
+	callToolExpectError(t, srv, "subscribe", map[string]any{"subscription_id": sub.ID, "scope_url": "https://github.com/acme/widgets", "session_id": "sess1"})
+	if got := onlySubscription(t, store); got.Status != registry.SubscriptionStopped {
+		t.Errorf("status = %q, want it to stay stopped", got.Status)
 	}
 }
 

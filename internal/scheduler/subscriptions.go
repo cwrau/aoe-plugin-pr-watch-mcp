@@ -123,6 +123,14 @@ func (s *Scheduler) scanSubscription(ctx context.Context, sub registry.Subscript
 		out.result, out.err = run()
 		shared[key] = out
 	}
+	if err := s.Store.WhileSubscriptionCurrent(ctx, sub, func() {
+		s.finishScan(ctx, sub, filters, self, now, out)
+	}); err != nil {
+		s.log().Error("check a scanned subscription", "subscription", sub.ID, "error", err)
+	}
+}
+
+func (s *Scheduler) finishScan(ctx context.Context, sub registry.Subscription, filters provider.ScanFilters, self string, now time.Time, out scanOutcome) {
 	if out.err != nil {
 		s.failScan(ctx, sub, now, out.err)
 		return
@@ -140,7 +148,7 @@ func (s *Scheduler) scanSubscription(ctx context.Context, sub registry.Subscript
 }
 
 func (s *Scheduler) recordScan(ctx context.Context, sub registry.Subscription, now, next time.Time, errMsg string) {
-	if err := s.Store.RecordScan(ctx, sub.ID, now, next, errMsg); err != nil {
+	if err := s.Store.RecordScan(ctx, sub.ID, sub.Revision, now, next, errMsg); err != nil {
 		s.log().Error("record subscription scan", "subscription", sub.ID, "error", err)
 	}
 }
@@ -197,11 +205,20 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 	for _, m := range matchesAfterFilters(sub, filters, self, res.Matches) {
 		current[m.URL] = true
 
-		if _, exists, err := s.Store.Get(ctx, m.URL, sub.SessionID); err != nil {
+		_, exists, err := s.Store.Get(ctx, m.URL, sub.SessionID)
+		if err != nil {
 			s.log().Error("look up registration for a subscription match", "pr_url", m.URL, "error", err)
 			return false
-		} else if exists {
-			continue
+		}
+		released := false
+		if exists {
+			if released, err = s.Store.ReleasedBySubscription(ctx, m.URL, sub.SessionID); err != nil {
+				s.log().Error("look up a released watch", "pr_url", m.URL, "error", err)
+				return false
+			}
+			if !released {
+				continue
+			}
 		}
 		if count+len(added) >= sub.MaxWatches {
 			overflow++
@@ -212,7 +229,11 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 			NextDueAt: time.Now(), CreatedAt: time.Now(), EventFilter: sub.EventFilter, Persona: sub.Persona,
 			SilentFirstPoll: true, SubscriptionID: sub.ID,
 		}
-		if err := s.Store.Add(ctx, reg); err != nil {
+		store := s.Store.Add
+		if released {
+			store = s.Store.ResumeSubscriptionWatch
+		}
+		if err := store(ctx, reg); err != nil {
 			s.log().Error("register a subscription match", "pr_url", m.URL, "subscription", sub.ID, "error", err)
 			return false
 		}
@@ -229,7 +250,7 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 			if current[u] {
 				continue
 			}
-			if _, err := s.Store.SetStatusOwnedBy(ctx, u, sub.SessionID, registry.StatusStopped); err != nil {
+			if err := s.Store.ReleaseSubscriptionWatch(ctx, u, sub.SessionID); err != nil {
 				s.log().Error("release an unmatched watch", "pr_url", u, "error", err)
 			} else {
 				s.log().Info("released watch that no longer matches", "subscription", sub.ID, "pr_url", u)
@@ -299,7 +320,11 @@ func (s *Scheduler) applyNotifyMatches(ctx context.Context, sub registry.Subscri
 	}
 	watched := func(url string) (bool, error) {
 		_, ok, err := s.Store.Get(ctx, url, sub.SessionID)
-		return ok, err
+		if err != nil || !ok {
+			return false, err
+		}
+		released, err := s.Store.ReleasedBySubscription(ctx, url, sub.SessionID)
+		return !released, err
 	}
 
 	quiet := !sub.Scanned && !sub.ReportExisting

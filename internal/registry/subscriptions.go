@@ -43,9 +43,86 @@ type Subscription struct {
 	Scanned              bool // at least one scan has succeeded
 	LastError            string
 	Mode                 string // SubscriptionModeWatch (also when empty) or SubscriptionModeNotify
+	Revision             int
 }
 
-const subscriptionColumns = `id, session_id, provider, host, scope_kind, scope_path, filters, persona, event_filter, report_existing, max_watches, release_when_unmatched, status, created_at, next_scan_at, last_scan_at, scanned, last_error, mode`
+func (s *Store) UpdateSubscription(ctx context.Context, sub Subscription) (bool, error) {
+	s.subscriptionMu.Lock()
+	defer s.subscriptionMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin update subscription: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	filters := sub.Filters
+	if filters == "" {
+		filters = "{}"
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE subscriptions SET filters = ?, persona = ?, event_filter = ?, report_existing = ?, max_watches = ?, release_when_unmatched = ?,
+		next_scan_at = 0, scanned = 0, last_error = '', revision = revision + 1 WHERE id = ? AND session_id = ? AND status = ?`,
+		filters, sub.Persona, marshalStrings(sub.EventFilter), boolToInt(sub.ReportExisting), sub.MaxWatches, boolToInt(sub.ReleaseWhenUnmatched),
+		sub.ID, sub.SessionID, SubscriptionActive)
+	if err != nil {
+		return false, fmt.Errorf("update subscription: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE registrations SET persona = ?, event_filter = ? WHERE subscription_id = ? AND session_id = ?`,
+		sub.Persona, marshalStrings(sub.EventFilter), sub.ID, sub.SessionID); err != nil {
+		return false, fmt.Errorf("update subscription watches: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit update subscription: %w", err)
+	}
+	return true, nil
+}
+
+func (s *Store) WhileSubscriptionCurrent(ctx context.Context, sub Subscription, apply func()) error {
+	s.subscriptionMu.Lock()
+	defer s.subscriptionMu.Unlock()
+	now, ok, err := s.GetSubscription(ctx, sub.ID)
+	if err != nil {
+		return err
+	}
+	if ok && now.Status == SubscriptionActive && now.Revision == sub.Revision {
+		apply()
+	}
+	return nil
+}
+
+func (s *Store) ReleasedBySubscription(ctx context.Context, prURL, sessionID string) (bool, error) {
+	var released int
+	err := s.db.QueryRowContext(ctx, `SELECT released_by_subscription FROM registrations WHERE pr_url = ? AND session_id = ? AND status = ?`, prURL, sessionID, StatusStopped).Scan(&released)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("released by subscription: %w", err)
+	}
+	return released != 0, nil
+}
+
+func (s *Store) ReleaseSubscriptionWatch(ctx context.Context, prURL, sessionID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE registrations SET status = ?, released_by_subscription = 1 WHERE pr_url = ? AND session_id = ? AND status = ?`,
+		StatusStopped, prURL, sessionID, StatusWatching); err != nil {
+		return fmt.Errorf("release subscription watch: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ResumeSubscriptionWatch(ctx context.Context, r Registration) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE registrations SET status = ?, released_by_subscription = 0, subscription_id = ?, persona = ?, event_filter = ?, silent_first_poll = ?, next_due_at = ?
+		WHERE pr_url = ? AND session_id = ? AND status = ? AND released_by_subscription != 0`,
+		StatusWatching, r.SubscriptionID, r.Persona, marshalStrings(r.EventFilter), firstPollMode(r), r.NextDueAt.Unix(), r.PRURL, r.SessionID, StatusStopped); err != nil {
+		return fmt.Errorf("resume subscription watch: %w", err)
+	}
+	return nil
+}
+
+const subscriptionColumns = `id, session_id, provider, host, scope_kind, scope_path, filters, persona, event_filter, report_existing, max_watches, release_when_unmatched, status, created_at, next_scan_at, last_scan_at, scanned, last_error, mode, revision`
 
 func newSubscriptionID() (string, error) {
 	var b [6]byte
@@ -70,9 +147,9 @@ func (s *Store) AddSubscription(ctx context.Context, sub Subscription) (string, 
 	if mode == "" {
 		mode = SubscriptionModeWatch
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO subscriptions (`+subscriptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = s.db.ExecContext(ctx, `INSERT INTO subscriptions (`+subscriptionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, sub.SessionID, sub.Provider, sub.Host, sub.ScopeKind, sub.ScopePath, filters, sub.Persona, marshalStrings(sub.EventFilter),
-		boolToInt(sub.ReportExisting), sub.MaxWatches, boolToInt(sub.ReleaseWhenUnmatched), SubscriptionActive, sub.CreatedAt.Unix(), 0, 0, 0, "", mode)
+		boolToInt(sub.ReportExisting), sub.MaxWatches, boolToInt(sub.ReleaseWhenUnmatched), SubscriptionActive, sub.CreatedAt.Unix(), 0, 0, 0, "", mode, 0)
 	if err != nil {
 		return "", fmt.Errorf("add subscription: %w", err)
 	}
@@ -87,7 +164,7 @@ func scanSubscription(row rowScanner) (Subscription, error) {
 	var reportExisting, release, scanned int
 	var created, next, last int64
 	if err := row.Scan(&sub.ID, &sub.SessionID, &sub.Provider, &sub.Host, &sub.ScopeKind, &sub.ScopePath, &sub.Filters, &sub.Persona, &eventFilter,
-		&reportExisting, &sub.MaxWatches, &release, &sub.Status, &created, &next, &last, &scanned, &sub.LastError, &sub.Mode); err != nil {
+		&reportExisting, &sub.MaxWatches, &release, &sub.Status, &created, &next, &last, &scanned, &sub.LastError, &sub.Mode, &sub.Revision); err != nil {
 		return Subscription{}, err
 	}
 	sub.EventFilter = unmarshalStrings(eventFilter)
@@ -142,13 +219,13 @@ func (s *Store) DueSubscriptions(ctx context.Context, now time.Time) ([]Subscrip
 // RecordScan stores the outcome of a scan and when the next one is due. A
 // failed scan (errMsg set) keeps the first scan pending, so the matches an
 // outage hid are still found silently rather than announced as new.
-func (s *Store) RecordScan(ctx context.Context, id string, now, next time.Time, errMsg string) error {
+func (s *Store) RecordScan(ctx context.Context, id string, revision int, now, next time.Time, errMsg string) error {
 	scannedClause := ""
 	if errMsg == "" {
 		scannedClause = ", scanned = 1"
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE subscriptions SET last_scan_at = ?, next_scan_at = ?, last_error = ?`+scannedClause+` WHERE id = ?`,
-		now.Unix(), next.Unix(), errMsg, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE subscriptions SET last_scan_at = ?, next_scan_at = ?, last_error = ?`+scannedClause+` WHERE id = ? AND revision = ?`,
+		now.Unix(), next.Unix(), errMsg, id, revision)
 	if err != nil {
 		return fmt.Errorf("record scan: %w", err)
 	}
@@ -159,6 +236,8 @@ func (s *Store) RecordScan(ctx context.Context, id string, now, next time.Time, 
 // registrations to stopped (never deleted). With a non-empty sessionID only
 // that session's own subscription qualifies.
 func (s *Store) stopSubscription(ctx context.Context, id, sessionID string) (bool, error) {
+	s.subscriptionMu.Lock()
+	defer s.subscriptionMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin stop subscription: %w", err)
@@ -178,7 +257,7 @@ func (s *Store) stopSubscription(ctx context.Context, id, sessionID string) (boo
 	if n, _ := res.RowsAffected(); n == 0 {
 		return false, nil
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE registrations SET status = ? WHERE subscription_id = ? AND status = ?`, StatusStopped, id, StatusWatching); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE registrations SET status = ?, released_by_subscription = 1 WHERE subscription_id = ? AND status = ?`, StatusStopped, id, StatusWatching); err != nil {
 		return false, fmt.Errorf("stop subscription watches: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM subscription_matches WHERE subscription_id = ?`, id); err != nil {
