@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	neturl "net/url"
@@ -566,6 +567,7 @@ type githubBatchEntry struct {
 	headRefOid string
 	owner      string
 	repo       string
+	number     int
 }
 
 // githubBatchChunkSize is how many PRs one GraphQL request asks for. GitHub
@@ -671,6 +673,7 @@ func (c *GitHubChecker) checkBatchChunk(ctx context.Context, urls []string) (map
 			headRefOid: pr.HeadRefOid,
 			owner:      it.owner,
 			repo:       it.repo,
+			number:     it.number,
 		}
 	}
 
@@ -696,20 +699,17 @@ func (c *GitHubChecker) checkBatchChunk(ctx context.Context, urls []string) (map
 			if runs.actionRequired && result.CIBucket != "failure" {
 				result.CIBucket = "action_required"
 			}
-			// Confirmed live: agent-of-empires/agent-of-empires#4138 pinged
-			// CI failure with an already-empty CIDetail/CIHref (the earlier
-			// fix already refused to blame a cancelled run for those), but
-			// the top-level "failure" bucket itself still came straight
-			// from the rollup and still fired the ping — GitHub's
-			// statusCheckRollup reports FAILURE for a commit whose only
-			// non-success check was a force-push-cancelled run, same root
-			// cause one level up. Downgrading to "pending" here (not
-			// "success" — a cancelled run says nothing about whether the
-			// commit's checks would have passed) only fires when
-			// explainedByCancellation has already ruled out a genuine
-			// failure, a pending run, or an action_required gate.
-			if result.CIBucket == "failure" && runs.explainedByCancellation {
-				result.CIBucket = "pending"
+			if result.CIBucket == "failure" && runs.failingRunName == "" && !runs.actionRequired {
+				bucket, graphql, cost, err := c.judgeFailedRollup(ctx, entry.owner, entry.repo, entry.number, entry.headRefOid)
+				if err != nil {
+					slog.Default().Warn("read the checks behind a failed rollup", "pr_url", url, "error", err)
+					continue
+				}
+				budgets.GraphQL, budgets.GraphQLCost = graphql, budgets.GraphQLCost+cost
+				if bucket == "success" && runs.unfinished {
+					bucket = "pending"
+				}
+				result.CIBucket = bucket
 			}
 			switch result.CIBucket {
 			case "failure":
@@ -1126,7 +1126,7 @@ func (c *GitHubChecker) queryBatchGraphQL(ctx context.Context, bq githubBatchQue
 type githubActionsRunsResponse struct {
 	WorkflowRuns []struct {
 		Name       string `json:"name"`
-		Status     string `json:"status"` // "queued" | "in_progress" | "completed" — see explainedByCancellation's use of it
+		Status     string `json:"status"`
 		Conclusion string `json:"conclusion"`
 		HTMLURL    string `json:"html_url"`
 	} `json:"workflow_runs"`
@@ -1155,17 +1155,7 @@ type actionsRunsResult struct {
 	actionRequiredHref string
 	failingRunName     string
 	failingRunHref     string
-	// explainedByCancellation is true when this SHA's Actions runs fully
-	// account for a "failure" rollup as nothing but noise: at least one run
-	// was cancelled, none has a genuine failure or action_required
-	// conclusion, and none is still queued/in_progress (a run still running
-	// might yet fail, so it's never safe to explain away until every run is
-	// terminal). See CheckBatch's use of this for why "cancelled" alone is
-	// required rather than "every run succeeded" — a rollup FAILURE with
-	// zero cancelled runs at all means something outside Actions (a
-	// different status-check provider) is the real cause, which this REST
-	// call can't see and must never paper over.
-	explainedByCancellation bool
+	unfinished         bool
 }
 
 // trueFailureConclusions are workflow_runs[].conclusion values that mean
@@ -1226,7 +1216,6 @@ func (c *GitHubChecker) checkActionRequired(ctx context.Context, owner, repo, he
 		return budget, actionsRunsResult{}, fmt.Errorf("decode github actions runs response: %w", err)
 	}
 	var result actionsRunsResult
-	var anyCancelled, anyNonTerminal bool
 	for _, run := range out.WorkflowRuns {
 		if run.Conclusion == "action_required" {
 			result.actionRequired = true
@@ -1239,14 +1228,10 @@ func (c *GitHubChecker) checkActionRequired(ctx context.Context, owner, repo, he
 			result.failingRunName = run.Name
 			result.failingRunHref = run.HTMLURL
 		}
-		if run.Conclusion == "cancelled" {
-			anyCancelled = true
-		}
 		if run.Status != "completed" {
-			anyNonTerminal = true
+			result.unfinished = true
 		}
 	}
-	result.explainedByCancellation = len(out.WorkflowRuns) > 0 && anyCancelled && !anyNonTerminal && !result.actionRequired && result.failingRunName == ""
 	return budget, result, nil
 }
 
