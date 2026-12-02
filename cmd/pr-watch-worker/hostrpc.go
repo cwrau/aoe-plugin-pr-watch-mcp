@@ -98,7 +98,7 @@ func (e *rpcError) kind() string {
 // pointers/RawMessage throughout so "absent" and "present-but-zero-value"
 // stay distinguishable.
 type inboundEnvelope struct {
-	ID     *int            `json:"id"`
+	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Result json.RawMessage `json:"result"`
 	Error  *rpcError       `json:"error"`
@@ -209,9 +209,15 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 		return
 	}
 
-	if env.Method == "" && env.ID != nil {
+	hasID := len(env.ID) > 0 && string(env.ID) != "null"
+
+	if env.Method == "" && hasID {
+		var id int
+		if err := json.Unmarshal(env.ID, &id); err != nil {
+			return
+		}
 		h.mu.Lock()
-		reply, ok := h.pending[*env.ID]
+		reply, ok := h.pending[id]
 		h.mu.Unlock()
 		if ok {
 			reply <- env // buffered 1; only one reply per id is ever delivered
@@ -220,7 +226,7 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 	}
 
 	if env.Method != "" {
-		if env.ID == nil {
+		if !hasID {
 			switch {
 			case env.Method == settingsChangedMethod && h.onSettingsChanged != nil:
 				go h.onSettingsChanged()
@@ -232,12 +238,12 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 			return
 		}
 		if env.Method == paneRenderMethod && h.onPaneRender != nil {
-			h.renders.Go(func() { h.handlePaneRender(*env.ID, env.Params) })
+			h.renders.Go(func() { h.handlePaneRender(env.ID, env.Params) })
 			return
 		}
 		_ = h.writeMessage(map[string]any{
 			"jsonrpc": "2.0",
-			"id":      *env.ID,
+			"id":      env.ID,
 			"error": map[string]any{
 				"code":    -32601,
 				"message": fmt.Sprintf("unknown method %q", env.Method),
@@ -248,7 +254,7 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 
 // handlePaneRender answers one ui.pane.render request with the pane's
 // content, or a JSON-RPC error the host shows as "cannot be rendered".
-func (h *hostRPC) handlePaneRender(id int, params json.RawMessage) {
+func (h *hostRPC) handlePaneRender(id json.RawMessage, params json.RawMessage) {
 	var p struct {
 		ID        string `json:"id"`
 		SessionID string `json:"session_id"`

@@ -444,6 +444,65 @@ func TestHostRPCPaneRenderWithoutAHandlerIsMethodNotFound(t *testing.T) {
 	}
 }
 
+func TestHostRPCAnswersRequestsWithTheHostsStringIDs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		handler func(string, string) (any, error)
+		method  string
+		check   func(t *testing.T, msg map[string]any)
+	}{
+		"pane rendered": {
+			handler: func(string, string) (any, error) { return panePayload{Title: "PR Watch"}, nil },
+			method:  paneRenderMethod,
+			check: func(t *testing.T, msg map[string]any) {
+				if result, _ := msg["result"].(map[string]any); result["title"] != "PR Watch" {
+					t.Errorf("reply = %v, want the pane as result", msg)
+				}
+			},
+		},
+		"pane failed": {
+			handler: func(string, string) (any, error) { return nil, errors.New("registry down") },
+			method:  paneRenderMethod,
+			check: func(t *testing.T, msg map[string]any) {
+				if e, _ := msg["error"].(map[string]any); !strings.Contains(fmt.Sprint(e["message"]), "registry down") {
+					t.Errorf("reply = %v, want the failure named", msg)
+				}
+			},
+		},
+		"unknown method": {
+			method: "no.such.method",
+			check: func(t *testing.T, msg map[string]any) {
+				if e, _ := msg["error"].(map[string]any); e["code"] != float64(-32601) {
+					t.Errorf("reply = %v, want method-not-found", msg)
+				}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			h := newHostRPC(&buf)
+			h.onPaneRender = tc.handler
+			h.handleInboundLine(fmt.Appendf(nil, `{"jsonrpc":"2.0","id":"h-12","method":%q,"params":{"id":"pr_pane","session_id":"sess-1"}}`, tc.method))
+			h.renders.Wait()
+
+			var msg map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &msg); err != nil {
+				t.Fatalf("decode reply: %v (%q)", err, buf.String())
+			}
+			if msg["id"] != "h-12" {
+				t.Errorf("reply id = %#v, want the host's string id echoed", msg["id"])
+			}
+			tc.check(t, msg)
+		})
+	}
+}
+
+func TestHostRPCStillMatchesRepliesToItsOwnNumericIDs(t *testing.T) {
+	h := newReplyingHost(`{"sessions":[]}`)
+	if _, err := h.rpc.ListSessions(t.Context()); err != nil {
+		t.Errorf("ListSessions() error = %v", err)
+	}
+}
+
 // TestHostRPCPushSessionPaneSendsOnlyAStub: a lazy pane's pushed state is a
 // stub, the content rides on ui.pane.render instead of every ui-state poll.
 func TestHostRPCPushSessionPaneSendsOnlyAStub(t *testing.T) {
