@@ -84,9 +84,9 @@ func (t *githubRollupTally) add(c githubRollupContext) {
 
 func (t githubRollupTally) bucket() string {
 	switch {
-	case t.failed || !t.cancelled:
+	case t.failed || t.requiredCancelled || !t.cancelled:
 		return "failure"
-	case t.pending || t.requiredCancelled:
+	case t.pending:
 		return "pending"
 	default:
 		return "success"

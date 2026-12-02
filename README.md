@@ -108,7 +108,7 @@ group/project!17: MERGED
 | `REVIEW`           | A review landed (approved, changes requested, commented), with the unresolved thread count.          |
 | `REVIEW_DISMISSED` | A review that was there is gone, usually auto-cleared by a push.                                     |
 | `COMMENT`          | A new unresolved thread, a new top-level comment, or a reply inside an open thread.                  |
-| `CI`               | CI just turned red. Cancelled checks don't count: an optional one is ignored, a required one reads as pending. |
+| `CI`               | CI just turned red. A cancelled optional check is ignored, a cancelled required one counts as failed. |
 | `CI_RECOVERED`     | CI was failing and is green again.                                                                   |
 | `CI_SUCCESS`       | CI just turned green. **Opt-in**: only sent when named in the `events` filter.                       |
 | `CONFLICT`         | The PR/MR now conflicts with its target branch.                                                      |

@@ -17,7 +17,7 @@ Events (the kind is the first word of the line):
 - REVIEW <author> <APPROVED|CHANGES_REQUESTED|COMMENTED>[, N unresolved thread(s)]: a review landed. A partial approval (1 of 2 required: GitLab's approval rules, GitHub's branch protection) is silent; only the approval completing the requirement pings. A COMMENTED review without text that opened no thread (bots) is silent. Reviews and top-level comments by the worker's own account are always suppressed.
 - REVIEW_DISMISSED: a review that existed is gone, usually auto-cleared by a push (stale-approval dismissal, GitLab reset-approvals).
 - COMMENT: either "unresolved threads: <old> -> <new>" (new thread or new top-level conversation comment) or "N new thread reply(ies), M unresolved total". Suppressed when a REVIEW fires in the same poll. User-configured comment filters hide matching bot comments.
-- CI: the checks just turned red (a cancelled check is not a failure: an optional one is ignored, a required one reads as pending). Moves to pending are silent.
+- CI: the checks just turned red (a cancelled optional check is ignored, a cancelled required one counts as failed). Moves to pending are silent.
 - CI_RECOVERED: CI was failing and is green again.
 - CI_SUCCESS: CI just turned green. Opt-in: only sent when named in the events filter.
 - CONFLICT: the PR/MR now has a merge conflict with its target. Only the appearing transition pings.
