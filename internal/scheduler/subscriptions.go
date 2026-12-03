@@ -74,6 +74,13 @@ func (s *Scheduler) scanSubscription(ctx context.Context, sub registry.Subscript
 		return
 	}
 
+	if s.isScopeSnoozed(ctx, sub) {
+		if err := s.Store.PostponeScan(ctx, sub.ID, sub.Revision, now.Add(SnoozeRecheckInterval)); err != nil {
+			s.log().Error("postpone a snoozed subscription", "subscription", sub.ID, "error", err)
+		}
+		return
+	}
+
 	var filters provider.ScanFilters
 	if err := json.Unmarshal([]byte(sub.Filters), &filters); err != nil {
 		s.failScan(ctx, sub, now, fmt.Errorf("stored filters: %w", err))
@@ -199,6 +206,7 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 		return false
 	}
 
+	quiet := !sub.Scanned && !sub.ReportExisting
 	current := make(map[string]bool)
 	var added []provider.ScanMatch
 	overflow := 0
@@ -219,6 +227,9 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 			if !released {
 				continue
 			}
+		}
+		if !quiet && s.isMatchSnoozed(ctx, sub, m.URL) {
+			continue
 		}
 		if count+len(added) >= sub.MaxWatches {
 			overflow++
@@ -247,7 +258,7 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 			s.log().Error("list subscription watches", "subscription", sub.ID, "error", err)
 		}
 		for _, u := range urls {
-			if current[u] {
+			if current[u] || s.isMatchSnoozed(ctx, sub, u) {
 				continue
 			}
 			if err := s.Store.ReleaseSubscriptionWatch(ctx, u, sub.SessionID); err != nil {
@@ -260,7 +271,7 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 
 	// The first scan is silent unless asked otherwise: the PRs that already
 	// match are the baseline, not news.
-	if !sub.Scanned && !sub.ReportExisting {
+	if quiet {
 		return true
 	}
 	noun := "PR"
@@ -279,6 +290,10 @@ func (s *Scheduler) applyMatches(ctx context.Context, sub registry.Subscription,
 		s.queuePing(sub.SessionID, fmt.Sprintf("%s: %d more PR/MR(s) match but are not watched (max_watches %d)", sub.ID, overflow, sub.MaxWatches))
 	}
 	return true
+}
+
+func (s *Scheduler) isMatchSnoozed(ctx context.Context, sub registry.Subscription, url string) bool {
+	return s.isSnoozed(ctx, registry.Registration{PRURL: url, Persona: sub.Persona})
 }
 
 // notifyEnabled reports whether a status event (DRAFTED, READY_FOR_REVIEW,
@@ -352,6 +367,9 @@ func (s *Scheduler) applyNotifyMatches(ctx context.Context, sub registry.Subscri
 			}
 			continue
 		}
+		if (known || !quiet) && s.isMatchSnoozed(ctx, sub, m.URL) {
+			continue
+		}
 		switch {
 		case !known:
 			if len(tracked)+added >= sub.MaxWatches {
@@ -395,7 +413,7 @@ func (s *Scheduler) applyNotifyMatches(ctx context.Context, sub registry.Subscri
 	if res.Complete {
 		var gone []string
 		for u := range tracked {
-			if !current[u] {
+			if !current[u] && !s.isMatchSnoozed(ctx, sub, u) {
 				gone = append(gone, u)
 			}
 		}

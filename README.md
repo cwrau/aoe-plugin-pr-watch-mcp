@@ -410,6 +410,14 @@ that happened in between in one go.
 - Rules apply to every registration alike, explicit or discovered, and
   changes take effect without a restart. A snoozed watch re-checks its gate
   every minute.
+- **Subscriptions** follow the same rules, compared with the subscription's
+  persona. A rule whose gate is closed, has no exclude patterns and has a
+  pattern ending in `*` that covers the whole scope (`*`, `github.com/*`, or
+  `github.com/my-org/*` for that org or one of its repos) stops the search
+  itself. Otherwise the search runs and each snoozed PR/MR is held back: not
+  announced, watched, released or reported on until its gates open. The silent
+  first scan still takes snoozed matches into its baseline. A PR/MR that opens
+  and closes while held never shows up, since a search only returns open ones.
 
 ## Comment filters
 

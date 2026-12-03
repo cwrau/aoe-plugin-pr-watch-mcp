@@ -105,6 +105,7 @@ func (st *subTest) scan() []string {
 	st.t.Helper()
 	st.notif.sent = nil
 	st.now = st.now.Add(10 * time.Minute)
+	st.sched.gateMemo = nil
 	st.sched.scanSubscriptions(context.Background(), st.now)
 	st.sched.flushPings(context.Background())
 	return st.notif.sent

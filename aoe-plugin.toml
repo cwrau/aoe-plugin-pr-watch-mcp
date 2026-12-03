@@ -172,7 +172,7 @@ type = "string"
 [[settings]]
 key = "snooze"
 label = "Snooze rules"
-description = "Mute watched PRs/MRs while a gate command reports closed (exits non-zero). Every rule that applies to a PR/MR (its persona is covered, a URL pattern matches and no exclude pattern does) counts, so it is only checked while all of its applying gates are open; PRs/MRs no rule applies to are never snoozed."
+description = "Mute watched PRs/MRs while a gate command reports closed (exits non-zero). Every rule that applies to a PR/MR (its persona is covered, a URL pattern matches and no exclude pattern does) counts, so it is only checked while all of its applying gates are open; PRs/MRs no rule applies to are never snoozed. Subscriptions follow the same rules: snoozed matches arrive once the gates open."
 type = "object_list"
 min_items = 0
 max_items = 20

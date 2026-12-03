@@ -232,6 +232,13 @@ func (s *Store) RecordScan(ctx context.Context, id string, revision int, now, ne
 	return nil
 }
 
+func (s *Store) PostponeScan(ctx context.Context, id string, revision int, next time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE subscriptions SET next_scan_at = ? WHERE id = ? AND revision = ?`, next.Unix(), id, revision); err != nil {
+		return fmt.Errorf("postpone scan: %w", err)
+	}
+	return nil
+}
+
 // stopSubscription ends the subscription and moves its still-watching
 // registrations to stopped (never deleted). With a non-empty sessionID only
 // that session's own subscription qualifies.

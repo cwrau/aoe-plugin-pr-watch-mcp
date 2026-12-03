@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,6 +103,31 @@ func (s *Scheduler) isSnoozed(ctx context.Context, reg registry.Registration) bo
 		}
 	}
 	return false
+}
+
+func (s *Scheduler) isScopeSnoozed(ctx context.Context, sub registry.Subscription) bool {
+	if s.Snooze == nil {
+		return false
+	}
+	prefix := sub.Host + "/"
+	if sub.ScopePath != "" {
+		prefix += sub.ScopePath + "/"
+	}
+	for _, rule := range s.Snooze() {
+		if rule.Gate == "" || !rule.coversPersona(sub.Persona) || len(rule.Exclude) > 0 || !matchesEverythingUnder(rule.Match, prefix) {
+			continue
+		}
+		if !s.gateOpen(ctx, rule.Gate) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesEverythingUnder(patterns []string, prefix string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool {
+		return strings.HasSuffix(strings.TrimSpace(p), "*") && matchesSnooze([]string{p}, prefix)
+	})
 }
 
 // gateOpen evaluates gate at most once per Tick: many registrations commonly

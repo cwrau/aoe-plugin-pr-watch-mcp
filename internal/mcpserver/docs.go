@@ -78,6 +78,8 @@ mode "notify" watches nothing: it is for an orchestrator that only needs to know
 
 persona defaults to reviewer here (you follow other people's PRs); events as for register. The first scan registers existing matches silently; report_existing announces them instead. A PR that stops matching (you approved, so it no longer needs your review) stays watched until merged or closed; release_when_unmatched stops it instead. max_watches caps how many watches the subscription keeps (default 25, 10 for a platform, at most 100); overflow is reported once. Scans run every couple of minutes. Unsubscribing, or the session going away, stops the registered watches; a later subscription of yours that matches them again resumes them, while watches you unregistered yourself stay stopped.
 
+The user's snooze rules apply to subscriptions too: while a gate is closed, matching PRs/MRs are not announced, watched or reported on, and arrive once it opens; a rule covering the whole scope pauses the search itself. A quiet subscription may therefore just be snoozed.
+
 To change a subscription pass its subscription_id (only your own active ones). Every setting is replaced, so repeat the ones you keep; scope_url and mode must stay the same. The new persona and events also apply to the watches it already has, and the next scan runs at once, registering newly matching PRs silently unless report_existing. Subscribing without subscription_id always creates another one.`
 
 const unsubscribeDescription = `Stop a subscription made with subscribe, and every watch it registered (moved to stopped, not deleted; watches you registered by hand are untouched). Only the session that subscribed can do this. Use subscriptions to find the id.`
