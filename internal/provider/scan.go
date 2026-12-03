@@ -86,7 +86,7 @@ func ParseScanScopeURL(raw string) (ScanScope, error) {
 type ScanFilters struct {
 	ReviewRequested string   `json:"review_requested,omitempty" jsonschema:"only PRs/MRs a review is requested from: me, a login, or (GitHub) a team as org/team"`
 	Assignee        string   `json:"assignee,omitempty" jsonschema:"only PRs/MRs assigned to: me, a login, or none"`
-	Authors         []string `json:"authors,omitempty" jsonschema:"only PRs/MRs by one of these logins (at most 5)"`
+	Authors         []string `json:"authors,omitempty" jsonschema:"only PRs/MRs by one of these logins (at most 5); write a GitHub bot as app/name or name[bot]"`
 	AuthorsNot      []string `json:"authors_not,omitempty" jsonschema:"skip PRs/MRs by these logins, e.g. bots"`
 	Involved        string   `json:"involved,omitempty" jsonschema:"GitHub only: PRs the login is involved in (author, assignee, mentioned, commenter, reviewer); me or a login"`
 	Mentioned       string   `json:"mentioned,omitempty" jsonschema:"GitHub only: PRs that mention the login; me or a login"`
@@ -169,6 +169,7 @@ type ScanMatch struct {
 	URL     string
 	Repo    string // owner/repo, or the GitLab project path
 	Author  string
+	Bot     bool
 	HeadRef string
 	Draft   bool
 }
@@ -189,14 +190,25 @@ func (f ScanFilters) Matches(m ScanMatch) bool {
 	if globAny(f.BranchNot, m.HeadRef) {
 		return false
 	}
-	if len(f.Authors) > 0 && !containsFold(f.Authors, m.Author) {
+	if len(f.Authors) > 0 && !slices.ContainsFunc(f.Authors, m.isBy) {
 		return false
 	}
-	return !containsFold(f.AuthorsNot, m.Author)
+	return !slices.ContainsFunc(f.AuthorsNot, m.isBy)
 }
 
-func containsFold(list []string, s string) bool {
-	return slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, s) })
+func (m ScanMatch) isBy(entry string) bool {
+	if strings.EqualFold(entry, m.Author) {
+		return true
+	}
+	if !m.Bot {
+		return false
+	}
+	lower := strings.ToLower(entry)
+	name, ok := strings.CutPrefix(lower, "app/")
+	if !ok {
+		name, ok = strings.CutSuffix(lower, "[bot]")
+	}
+	return ok && strings.EqualFold(name, m.Author)
 }
 
 func globAny(patterns []string, s string) bool {

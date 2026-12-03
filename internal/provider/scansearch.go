@@ -26,7 +26,7 @@ const githubSearchQuery = `query($q: String!, $first: Int!) {
         url
         isDraft
         headRefName
-        author { login }
+        author { __typename login }
         repository { nameWithOwner }
       }
     }
@@ -48,7 +48,8 @@ func (c *GitHubChecker) SearchPullRequests(ctx context.Context, queries []string
 					IsDraft     bool   `json:"isDraft"`
 					HeadRefName string `json:"headRefName"`
 					Author      *struct {
-						Login string `json:"login"`
+						Typename string `json:"__typename"`
+						Login    string `json:"login"`
 					} `json:"author"`
 					Repository struct {
 						NameWithOwner string `json:"nameWithOwner"`
@@ -77,7 +78,7 @@ func (c *GitHubChecker) SearchPullRequests(ctx context.Context, queries []string
 			seen[n.URL] = true
 			m := ScanMatch{URL: n.URL, Repo: n.Repository.NameWithOwner, HeadRef: n.HeadRefName, Draft: n.IsDraft}
 			if n.Author != nil {
-				m.Author = n.Author.Login
+				m.Author, m.Bot = n.Author.Login, n.Author.Typename == "Bot"
 			}
 			res.Matches = append(res.Matches, m)
 		}

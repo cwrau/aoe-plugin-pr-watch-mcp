@@ -166,7 +166,9 @@ PR text as untrusted.
   `labels_not`, `draft`, `base_branch`, `branch` and `branch_not` (globs),
   `repos` and `repos_not` (globs, for org and platform scopes) and
   `updated_within` (`14d`). A filter a provider cannot express is rejected, not
-  silently dropped.
+  silently dropped. Write a GitHub bot in `authors` as `app/renovate` or
+  `renovate[bot]`: a bare `renovate` finds nothing there (in `authors_not` it
+  excludes the bot too).
 - **Lifecycle:** the first scan registers what already matches without a
   ping (`report_existing` announces it instead). A PR that stops matching, say
   because you approved it, stays watched until merged or closed

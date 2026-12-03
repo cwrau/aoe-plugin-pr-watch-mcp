@@ -267,6 +267,61 @@ func TestGitHubSearchPullRequestsUnionsQueries(t *testing.T) {
 	}
 }
 
+func TestGitHubSearchPullRequestsTellsBotsFromAccounts(t *testing.T) {
+	var seen []string
+	srv := searchServer(t, map[string]string{
+		"q": `{"data": {"search": {"issueCount": 2, "nodes": [
+		  {"url": "https://github.com/o/a/pull/1", "author": {"__typename": "Bot", "login": "renovate"}, "repository": {"nameWithOwner": "o/a"}},
+		  {"url": "https://github.com/o/a/pull/2", "author": {"__typename": "User", "login": "carol"}, "repository": {"nameWithOwner": "o/a"}}]}, ` + searchRate + `}}`,
+	}, &seen)
+	defer srv.Close()
+
+	c := &GitHubChecker{HTTPClient: srv.Client(), Token: "t", BaseURL: srv.URL}
+	res, err := c.SearchPullRequests(t.Context(), []string{"q"}, 50)
+	if err != nil {
+		t.Fatalf("SearchPullRequests() error = %v", err)
+	}
+	if len(res.Matches) != 2 || !res.Matches[0].Bot || res.Matches[1].Bot || res.Matches[0].Author != "renovate" {
+		t.Errorf("matches = %+v, want only the bot's marked, its login unchanged", res.Matches)
+	}
+	if !strings.Contains(githubSearchQuery, "__typename") {
+		t.Error("the search does not ask what kind of account an author is")
+	}
+}
+
+func TestScanFiltersMatchBotsByEveryNameGitHubGivesThem(t *testing.T) {
+	bot := ScanMatch{Author: "renovate", Bot: true}
+	person := ScanMatch{Author: "renovate"}
+	for _, tc := range []struct {
+		entry       string
+		bot, person bool
+	}{
+		{"renovate[bot]", true, false},
+		{"app/renovate", true, false},
+		{"App/Renovate", true, false},
+		{"Renovate[BOT]", true, false},
+		{"renovate", true, true},
+		{"app/dependabot", false, false},
+		{"dependabot[bot]", false, false},
+	} {
+		for who, m := range map[string]ScanMatch{"bot": bot, "person": person} {
+			want := tc.bot
+			if who == "person" {
+				want = tc.person
+			}
+			if got := (ScanFilters{Authors: []string{tc.entry}}).Matches(m); got != want {
+				t.Errorf("authors [%s] matches the %s = %v, want %v", tc.entry, who, got, want)
+			}
+			if got := (ScanFilters{AuthorsNot: []string{tc.entry}}).Matches(m); got == want {
+				t.Errorf("authors_not [%s] keeps the %s = %v, want %v", tc.entry, who, got, !want)
+			}
+		}
+	}
+	if !(ScanFilters{Authors: []string{"renovate[bot]"}}).Matches(ScanMatch{Author: "renovate[bot]"}) {
+		t.Error("a login that carries the suffix itself no longer matches literally")
+	}
+}
+
 func TestGitHubSearchPullRequestsFlagsAnIncompleteResult(t *testing.T) {
 	var seen []string
 	srv := searchServer(t, map[string]string{
