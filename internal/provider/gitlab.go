@@ -55,8 +55,7 @@ type GitLabChecker struct {
 	// formatted to look like one). Resolving per-host means an
 	// unconfigured host naturally has no secret to leak; see
 	// TokenFunc's caller in Check for the empty-token short-circuit.
-	TokenFunc   func(ctx context.Context, host string) (string, error)
-	TokenHeader string // defaults to "PRIVATE-TOKEN"; see Task 4's auth-header note
+	TokenFunc func(ctx context.Context, host string) (string, error)
 
 	tokenMu sync.Mutex
 	tokens  map[string]string // host -> credential TokenFunc last returned for it
@@ -74,13 +73,6 @@ type GitLabChecker struct {
 	// no need for anything fancier.
 	selfUsernameMu sync.Mutex
 	selfUsernames  map[string]string
-}
-
-func (c *GitLabChecker) tokenHeader() string {
-	if c.TokenHeader != "" {
-		return c.TokenHeader
-	}
-	return "PRIVATE-TOKEN"
 }
 
 type gitlabMRResponse struct {
@@ -540,7 +532,7 @@ func (c *GitLabChecker) getJSON(ctx context.Context, token, url string, out any)
 	if err != nil {
 		return nil, RateBudget{}, err
 	}
-	req.Header.Set(c.tokenHeader(), token)
+	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {

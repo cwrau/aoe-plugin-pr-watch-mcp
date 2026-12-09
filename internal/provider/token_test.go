@@ -19,7 +19,10 @@ func authServer(t *testing.T, good string, gitlab bool) (*httptest.Server, *atom
 		got := r.Header.Get("Authorization")
 		want := "bearer " + good
 		if gitlab {
-			got, want = r.Header.Get("PRIVATE-TOKEN"), good
+			want = "Bearer " + good
+			if r.Header.Get("PRIVATE-TOKEN") != "" {
+				got = "PRIVATE-TOKEN header sent"
+			}
 		}
 		if got != want {
 			w.WriteHeader(http.StatusUnauthorized)

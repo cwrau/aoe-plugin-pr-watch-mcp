@@ -135,9 +135,7 @@ func main() {
 	// credential resolve for this host" probe to decide whether an
 	// unrecognized workspace-checkout remote is a configured GitLab
 	// instance worth auto-watching at all.
-	glabTokenFunc := func(ctx context.Context, host string) (string, error) {
-		return runToken(ctx, "glab", "config", "get", "token", "--host", host)
-	}
+	glabTokenFunc := newGlabTokenFunc(runToken, time.Now)
 
 	// Shared with the MCP handler, which asks it whether a GitLab path is a
 	// project or a group when a session subscribes to one.
