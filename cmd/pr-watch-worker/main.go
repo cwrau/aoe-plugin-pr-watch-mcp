@@ -98,6 +98,7 @@ func main() {
 	// update it from the stdin loop while the scheduler loop and the MCP
 	// handler read it.
 	rpc := newHostRPC(os.Stdout)
+	rpc.log = logger
 	aoe := aoeclient.New(rpc)
 
 	tokenCtx, cancelToken := context.WithTimeout(context.Background(), tokenTimeout)
@@ -335,7 +336,16 @@ func pushUIState(ctx context.Context, store *registry.Store, aoe *aoeclient.Clie
 		}
 	}
 	facetValues := filterValuesFor(regs, subInfos)
+	pruneGone := aoe.Loaded()
 	for sessionID := range allSessions {
+		if pruneGone && aoe.Classify(sessionID) == aoeclient.SessionGone {
+			for _, err := range []error{rpc.removeRowColumn(sessionID), rpc.removeRowBadge(sessionID), rpc.removeSessionPane(sessionID)} {
+				if err != nil {
+					logger.Warn("remove the entries of a session AoE no longer has", "session_id", sessionID, "error", err)
+				}
+			}
+			continue
+		}
 		if values := facetValues[sessionID]; len(values) > 0 {
 			if err := rpc.setRowColumn(sessionID, values); err != nil {
 				logger.Warn("set row column", "session_id", sessionID, "error", err)

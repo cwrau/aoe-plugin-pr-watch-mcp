@@ -53,6 +53,21 @@ func TestRefreshClassifiesAllStates(t *testing.T) {
 	}
 }
 
+func TestLoadedOnlyAfterASuccessfulListing(t *testing.T) {
+	c, l := newTestClient(t, Summary{ID: "a"})
+	if c.Loaded() {
+		t.Error("Loaded() before any listing")
+	}
+	l.err = context.DeadlineExceeded
+	if err := c.Refresh(context.Background()); err == nil || c.Loaded() {
+		t.Errorf("a failed listing: err = %v, Loaded() = %v, want an error and not loaded", err, c.Loaded())
+	}
+	l.err = nil
+	if err := c.Refresh(context.Background()); err != nil || !c.Loaded() {
+		t.Errorf("a successful listing: err = %v, Loaded() = %v", err, c.Loaded())
+	}
+}
+
 func TestRefreshCachesTitles(t *testing.T) {
 	c, _ := newTestClient(t, Summary{ID: "a", Title: "Fix the thing"}, Summary{ID: "b"})
 	if err := c.Refresh(context.Background()); err != nil {

@@ -179,6 +179,12 @@ func (c *Client) ApplyLifecycle(kind, id string, summary *Summary) {
 	c.sessions[id] = s
 }
 
+func (c *Client) Loaded() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.lastResync.IsZero()
+}
+
 // Classify reports a session's lifecycle state. An id the directory doesn't
 // know, or one in the trash, is SessionGone.
 func (c *Client) Classify(id string) SessionClass {

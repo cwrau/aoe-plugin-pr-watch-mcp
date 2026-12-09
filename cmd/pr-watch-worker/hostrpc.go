@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 
 	"github.com/cwrau/aoe-plugin-pr-watch-mcp/internal/aoeclient"
@@ -67,6 +68,9 @@ type hostRPC struct {
 	// renders tracks in-flight ui.pane.render answers, so a test can wait
 	// for the reply.
 	renders sync.WaitGroup
+
+	log      *slog.Logger
+	rejected map[string]bool
 }
 
 // paneRenderMethod is the request the host sends to render a lazy pane.
@@ -221,6 +225,8 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 		h.mu.Unlock()
 		if ok {
 			reply <- env // buffered 1; only one reply per id is ever delivered
+		} else if env.Error != nil {
+			h.logRejection(env.Error)
 		}
 		return
 	}
@@ -249,6 +255,23 @@ func (h *hostRPC) handleInboundLine(line []byte) {
 				"message": fmt.Sprintf("unknown method %q", env.Method),
 			},
 		})
+	}
+}
+
+func (h *hostRPC) logRejection(e *rpcError) {
+	if h.log == nil {
+		return
+	}
+	key := fmt.Sprintf("%d|%s|%s", e.Code, e.kind(), e.Message)
+	h.mu.Lock()
+	seen := h.rejected[key]
+	if h.rejected == nil {
+		h.rejected = make(map[string]bool)
+	}
+	h.rejected[key] = true
+	h.mu.Unlock()
+	if !seen {
+		h.log.Warn("the host rejected a request", "code", e.Code, "kind", e.kind(), "message", e.Message)
 	}
 }
 
