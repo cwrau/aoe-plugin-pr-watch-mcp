@@ -58,9 +58,13 @@ const unregisterDescription = `Stop watching GitHub PRs, GitLab MRs or Bitbucket
 
 Only the owning session can stop a registration; a URL that is unknown or owned by another session reports removed=false without saying which. Registrations are moved to status stopped, not deleted. Note that auto-discovery may pick a PR on the session's branch up again later.`
 
-const listDescription = `List PR/MR registrations, with their state: provider, status (watching, merged, closed, stopped), CI bucket, review state, unresolved thread count and the owning session. By default this covers every session and every status. Filter with session_id (the raw value of $AOE_ARTIFACT_DIR works) and/or status.
+const listDescription = `List PR/MR registrations as a compact summary each: pr_url, session_id, provider, status, title, ci, review_state, reviewer, review_href, unresolved_threads, plus conflict, draft, persona, events, subscription_id and snoozed when set.
 
-Use it to confirm a watch exists before relying on it, to find a merged registration whose permanent badge is still showing, or to get a review's review_href for dismiss_review. Finished (merged or closed) registrations stay listed and keep being watched for 30 days.`
+By default only active watches (status watching) of every session are listed. Pass status merged, closed or stopped for those, or "all" for every status. Filter with session_id (the raw value of $AOE_ARTIFACT_DIR works).
+
+Results are paged, sorted by pr_url: limit sets the page size (default 50, at most 200), total is how many registrations match, and next_cursor is set when more follow. Pass it back as cursor, with the same session_id and status, for the next page; no next_cursor means this was the last page.
+
+Use it to confirm a watch exists before relying on it, to find a merged registration whose permanent badge is still showing (status merged with your session_id), or to get a review's review_href for dismiss_review. Finished (merged or closed) registrations keep being watched for 30 days.`
 
 const dismissReviewDescription = `Dismiss one GitHub PR review so its badge stops showing; GitHub only. Use only after the user told you to address the feedback, e.g. after pushing a fix for a CHANGES_REQUESTED review, or for a stray COMMENTED review that is no longer relevant.
 

@@ -154,3 +154,25 @@ func TestSubscribeDocsExplainNotifyMode(t *testing.T) {
 		t.Error("server instructions do not mention notify mode")
 	}
 }
+
+func TestListDocsExplainDefaultStatusAndPaging(t *testing.T) {
+	session := connect(t, newTestServer(t))
+	tools, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desc string
+	for _, tool := range tools.Tools {
+		if tool.Name == "list" {
+			desc = tool.Description
+		}
+	}
+	for _, want := range []string{"watching", "stopped", `"all"`, "limit", "cursor", "next_cursor", "total", "review_href"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("list description does not mention %q", want)
+		}
+	}
+	if strings.Contains(desc, "every session and every status") {
+		t.Error("list description still claims every status is listed by default")
+	}
+}

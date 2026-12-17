@@ -227,7 +227,7 @@ steps; it should not act on feedback automatically.
 | ---------------- | --------------------------------------------------------------------------------------------------------------- |
 | `register`       | Watch one or more PR/MR URLs for a session. Optional `events`, `persona` and `report_existing`. Idempotent.     |
 | `unregister`     | Stop specific URLs, or everything a session owns when `pr_urls` is omitted. Rows move to `stopped`, not deleted. |
-| `list`           | Registrations across all sessions, optionally filtered by `session_id` and `status`.                           |
+| `list`           | Active (`watching`) registrations across all sessions as compact summaries, paged with `limit` (default 50, max 200) and `cursor`/`next_cursor`. Filter by `session_id`; `status` picks `merged`, `closed`, `stopped` or `all`. |
 | `dismiss_review` | Clear a GitHub review's badge: real dismissal, else re-request the reviewer, else hide locally.                |
 | `subscribe`      | Watch a repo, org/group or platform with filters, or change one you made; every match becomes a watch and a `MATCHED` ping. |
 | `unsubscribe`    | Stop a subscription and the watches it registered.                                                              |

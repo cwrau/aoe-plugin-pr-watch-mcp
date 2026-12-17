@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -864,20 +866,26 @@ func TestDismissReviewRejectsGitLab(t *testing.T) {
 	})
 }
 
-func listRegistrations(t *testing.T, result *mcp.CallToolResult) []registry.Registration {
+func listPage(t *testing.T, result *mcp.CallToolResult) ([]listEntry, int, string) {
 	t.Helper()
 	m, ok := result.StructuredContent.(map[string]any)
 	if !ok {
 		t.Fatalf("StructuredContent = %#v, want a map", result.StructuredContent)
 	}
-	raw, err := json.Marshal(m["registrations"])
+	raw, err := json.Marshal(m)
 	if err != nil {
-		t.Fatalf("marshal registrations: %v", err)
+		t.Fatalf("marshal list output: %v", err)
 	}
-	var regs []registry.Registration
-	if err := json.Unmarshal(raw, &regs); err != nil {
-		t.Fatalf("unmarshal registrations: %v", err)
+	var out listOutput
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal list output: %v", err)
 	}
+	return out.Registrations, out.Total, out.NextCursor
+}
+
+func listRegistrations(t *testing.T, result *mcp.CallToolResult) []listEntry {
+	t.Helper()
+	regs, _, _ := listPage(t, result)
 	return regs
 }
 
@@ -891,7 +899,7 @@ func unregisterCount(t *testing.T, result *mcp.CallToolResult) int {
 	return int(count)
 }
 
-func TestListWithNoFiltersReturnsEveryStatusAndSession(t *testing.T) {
+func TestListWithNoFiltersReturnsOnlyActiveWatchesOfEverySession(t *testing.T) {
 	store := openTestStore(t)
 	srv := httptest.NewServer(NewHandler(store, &fakeGitHubReviewClient{}, &fakeSessionValidator{}, &fakeUIPusher{}))
 	defer srv.Close()
@@ -899,13 +907,151 @@ func TestListWithNoFiltersReturnsEveryStatusAndSession(t *testing.T) {
 
 	callTool(t, srv, "register", map[string]any{"pr_urls": []string{"https://github.com/o/r/pull/1"}, "session_id": "sess1"})
 	callTool(t, srv, "register", map[string]any{"pr_urls": []string{"https://github.com/o/r/pull/2"}, "session_id": "sess2"})
-	if err := store.SetStatus(ctx, "https://github.com/o/r/pull/2", "sess2", registry.StatusMerged); err != nil {
-		t.Fatalf("SetStatus() error = %v", err)
+	callTool(t, srv, "register", map[string]any{"pr_urls": []string{"https://github.com/o/r/pull/3"}, "session_id": "sess2"})
+	callTool(t, srv, "register", map[string]any{"pr_urls": []string{"https://github.com/o/r/pull/4"}, "session_id": "sess2"})
+	callTool(t, srv, "register", map[string]any{"pr_urls": []string{"https://github.com/o/r/pull/5"}, "session_id": "sess2"})
+	for url, status := range map[string]string{
+		"https://github.com/o/r/pull/3": registry.StatusMerged,
+		"https://github.com/o/r/pull/4": registry.StatusClosed,
+		"https://github.com/o/r/pull/5": registry.StatusStopped,
+	} {
+		if err := store.SetStatus(ctx, url, "sess2", status); err != nil {
+			t.Fatalf("SetStatus() error = %v", err)
+		}
 	}
 
-	regs := listRegistrations(t, callTool(t, srv, "list", map[string]any{}))
-	if len(regs) != 2 {
-		t.Fatalf("list with no filters = %+v, want both registrations regardless of status", regs)
+	regs, total, next := listPage(t, callTool(t, srv, "list", map[string]any{}))
+	if len(regs) != 2 || total != 2 || next != "" {
+		t.Fatalf("list with no filters = %+v (total %d, next %q), want only the two watching registrations", regs, total, next)
+	}
+	for _, r := range regs {
+		if r.Status != registry.StatusWatching {
+			t.Errorf("list with no filters returned %s at status %s, want only watching", r.PRURL, r.Status)
+		}
+	}
+
+	if regs := listRegistrations(t, callTool(t, srv, "list", map[string]any{"status": "stopped"})); len(regs) != 1 || regs[0].PRURL != "https://github.com/o/r/pull/5" {
+		t.Errorf("list(status=stopped) = %+v, want the stopped registration", regs)
+	}
+	if regs := listRegistrations(t, callTool(t, srv, "list", map[string]any{"status": "all"})); len(regs) != 5 {
+		t.Errorf("list(status=all) = %+v, want all five registrations", regs)
+	}
+}
+
+func TestListPagesThroughEveryMatchWithCursor(t *testing.T) {
+	store := openTestStore(t)
+	srv := httptest.NewServer(NewHandler(store, &fakeGitHubReviewClient{}, &fakeSessionValidator{}, &fakeUIPusher{}))
+	defer srv.Close()
+
+	want := map[string]bool{}
+	for i := 1; i <= 5; i++ {
+		url := fmt.Sprintf("https://github.com/o/r/pull/%d", i)
+		want[url] = true
+		callTool(t, srv, "register", map[string]any{"pr_urls": []string{url}, "session_id": "sess1"})
+	}
+
+	seen := map[string]bool{}
+	args := map[string]any{"limit": 2}
+	pages := 0
+	for {
+		regs, total, next := listPage(t, callTool(t, srv, "list", args))
+		pages++
+		if total != 5 {
+			t.Errorf("page %d total = %d, want 5", pages, total)
+		}
+		if len(regs) > 2 {
+			t.Fatalf("page %d has %d entries, want at most limit 2", pages, len(regs))
+		}
+		for _, r := range regs {
+			if seen[r.PRURL] {
+				t.Errorf("page %d repeats %s", pages, r.PRURL)
+			}
+			seen[r.PRURL] = true
+		}
+		if next == "" {
+			break
+		}
+		if pages > 5 {
+			t.Fatal("paging never ended")
+		}
+		args = map[string]any{"limit": 2, "cursor": next}
+	}
+	if pages != 3 || len(seen) != len(want) {
+		t.Errorf("paged %d times over %v, want 3 pages covering %v", pages, seen, want)
+	}
+}
+
+func TestListDefaultLimitCapsPage(t *testing.T) {
+	store := openTestStore(t)
+	srv := httptest.NewServer(NewHandler(store, &fakeGitHubReviewClient{}, &fakeSessionValidator{}, &fakeUIPusher{}))
+	defer srv.Close()
+	ctx := context.Background()
+
+	for i := range defaultListLimit + 1 {
+		reg := registry.Registration{PRURL: fmt.Sprintf("https://github.com/o/r/pull/%d", i+1), SessionID: "sess1", Provider: "github", NextDueAt: time.Now(), CreatedAt: time.Now()}
+		if err := store.Add(ctx, reg); err != nil {
+			t.Fatalf("Add() error = %v", err)
+		}
+	}
+
+	regs, total, next := listPage(t, callTool(t, srv, "list", map[string]any{}))
+	if len(regs) != defaultListLimit || total != defaultListLimit+1 || next == "" {
+		t.Errorf("list() = %d entries, total %d, next %q; want %d entries, total %d and a next cursor", len(regs), total, next, defaultListLimit, defaultListLimit+1)
+	}
+}
+
+func TestListRejectsBadPaging(t *testing.T) {
+	store := openTestStore(t)
+	srv := httptest.NewServer(NewHandler(store, &fakeGitHubReviewClient{}, &fakeSessionValidator{}, &fakeUIPusher{}))
+	defer srv.Close()
+
+	callToolExpectError(t, srv, "list", map[string]any{"cursor": "not-a-cursor"})
+	callToolExpectError(t, srv, "list", map[string]any{"limit": -1})
+}
+
+func TestListOutputIsCompact(t *testing.T) {
+	store := openTestStore(t)
+	srv := httptest.NewServer(NewHandler(store, &fakeGitHubReviewClient{}, &fakeSessionValidator{}, &fakeUIPusher{}))
+	defer srv.Close()
+	ctx := context.Background()
+
+	prURL := "https://github.com/o/r/pull/1"
+	registerWithReview(t, store, prURL, "sess1", "CHANGES_REQUESTED", "bob", "https://github.com/o/r/pull/1#pullrequestreview-1")
+	if err := store.UpdateState(ctx, prURL, "sess1", registry.StateUpdate{
+		LatestReviewState:   "CHANGES_REQUESTED",
+		LatestReviewer:      "bob",
+		ReviewHref:          "https://github.com/o/r/pull/1#pullrequestreview-1",
+		Title:               "fix: a thing",
+		Description:         strings.Repeat("long body ", 500),
+		UnresolvedThreadIDs: []string{"T1", "T2"},
+		TopLevelCommentIDs:  []string{"C1"},
+		ThreadCommentIDs:    []string{"TC1", "TC2", "TC3"},
+		CIBucket:            "fail",
+		NextDueAt:           time.Now(),
+	}); err != nil {
+		t.Fatalf("UpdateState() error = %v", err)
+	}
+
+	result := callTool(t, srv, "list", map[string]any{})
+	m := result.StructuredContent.(map[string]any)
+	entries, _ := m["registrations"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("registrations = %#v, want one entry", m["registrations"])
+	}
+	entry := entries[0].(map[string]any)
+	for _, key := range []string{"pr_url", "session_id", "provider", "status", "title", "ci", "review_state", "reviewer", "review_href", "unresolved_threads"} {
+		if _, ok := entry[key]; !ok {
+			t.Errorf("entry has no %q: %#v", key, entry)
+		}
+	}
+	if got, _ := entry["unresolved_threads"].(float64); got != 2 {
+		t.Errorf("unresolved_threads = %v, want 2", entry["unresolved_threads"])
+	}
+	raw, _ := json.Marshal(entry)
+	for _, leaked := range []string{"long body", "T1", "C1", "TC1", "Description", "NextDueAt"} {
+		if strings.Contains(string(raw), leaked) {
+			t.Errorf("entry %s carries %q, want only the compact summary", raw, leaked)
+		}
 	}
 }
 

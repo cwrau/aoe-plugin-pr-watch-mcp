@@ -1,11 +1,15 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,11 +62,115 @@ type unregisterOutput struct {
 
 type listInput struct {
 	SessionID string `json:"session_id,omitempty" jsonschema:"optional: only return registrations owned by this session — accepts the bare session id or $AOE_ARTIFACT_DIR's raw value; omit to list every session"`
-	Status    string `json:"status,omitempty" jsonschema:"optional: only return registrations at this status (watching, merged, closed, stopped); omit to list every status"`
+	Status    string `json:"status,omitempty" jsonschema:"optional: watching (the default when omitted), merged, closed, stopped, or all for every status"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"optional: page size, default 50, at most 200"`
+	Cursor    string `json:"cursor,omitempty" jsonschema:"optional: the next_cursor of the previous page, to fetch the page after it; pass the same session_id and status again"`
 }
 
 type listOutput struct {
-	Registrations []registry.Registration `json:"registrations"`
+	Registrations []listEntry `json:"registrations"`
+	Total         int         `json:"total"`
+	NextCursor    string      `json:"next_cursor,omitempty"`
+}
+
+type listEntry struct {
+	PRURL             string   `json:"pr_url"`
+	SessionID         string   `json:"session_id"`
+	Provider          string   `json:"provider"`
+	Status            string   `json:"status"`
+	Title             string   `json:"title,omitempty"`
+	CI                string   `json:"ci,omitempty"`
+	CIDetail          string   `json:"ci_detail,omitempty"`
+	ReviewState       string   `json:"review_state,omitempty"`
+	Reviewer          string   `json:"reviewer,omitempty"`
+	ReviewHref        string   `json:"review_href,omitempty"`
+	UnresolvedThreads int      `json:"unresolved_threads"`
+	Conflict          bool     `json:"conflict,omitempty"`
+	Draft             bool     `json:"draft,omitempty"`
+	Persona           string   `json:"persona,omitempty"`
+	Events            []string `json:"events,omitempty"`
+	SubscriptionID    string   `json:"subscription_id,omitempty"`
+	Snoozed           bool     `json:"snoozed,omitempty"`
+}
+
+func newListEntry(r registry.Registration) listEntry {
+	return listEntry{
+		PRURL:             r.PRURL,
+		SessionID:         r.SessionID,
+		Provider:          r.Provider,
+		Status:            r.Status,
+		Title:             r.Title,
+		CI:                r.CIBucket,
+		CIDetail:          r.CIDetail,
+		ReviewState:       r.LatestReviewState,
+		Reviewer:          r.LatestReviewer,
+		ReviewHref:        r.ReviewHref,
+		UnresolvedThreads: len(r.UnresolvedThreadIDs),
+		Conflict:          r.HasConflict,
+		Draft:             r.IsDraft,
+		Persona:           r.Persona,
+		Events:            r.EventFilter,
+		SubscriptionID:    r.SubscriptionID,
+		Snoozed:           r.Snoozed,
+	}
+}
+
+const (
+	defaultListLimit = 50
+	maxListLimit     = 200
+	listStatusAll    = "all"
+)
+
+type listCursor struct {
+	PRURL     string `json:"u"`
+	SessionID string `json:"s"`
+}
+
+func (c listCursor) before(r registry.Registration) bool {
+	return cmp.Or(strings.Compare(c.PRURL, r.PRURL), strings.Compare(c.SessionID, r.SessionID)) < 0
+}
+
+func (c listCursor) encode() string {
+	raw, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeListCursor(s string) (listCursor, error) {
+	var c listCursor
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err == nil {
+		err = json.Unmarshal(raw, &c)
+	}
+	if err != nil || c.PRURL == "" || c.SessionID == "" {
+		return listCursor{}, fmt.Errorf("cursor %q is not a next_cursor this tool returned", s)
+	}
+	return c, nil
+}
+
+func pageRegistrations(regs []registry.Registration, after *listCursor, limit int) listOutput {
+	slices.SortFunc(regs, func(a, b registry.Registration) int {
+		return cmp.Or(strings.Compare(a.PRURL, b.PRURL), strings.Compare(a.SessionID, b.SessionID))
+	})
+	start := 0
+	if after != nil {
+		start = len(regs)
+		for i, r := range regs {
+			if after.before(r) {
+				start = i
+				break
+			}
+		}
+	}
+	end := min(start+limit, len(regs))
+	out := listOutput{Registrations: make([]listEntry, 0, end-start), Total: len(regs)}
+	for _, r := range regs[start:end] {
+		out.Registrations = append(out.Registrations, newListEntry(r))
+	}
+	if end < len(regs) {
+		last := regs[end-1]
+		out.NextCursor = listCursor{PRURL: last.PRURL, SessionID: last.SessionID}.encode()
+	}
+	return out
 }
 
 type dismissReviewInput struct {
@@ -349,8 +457,29 @@ func NewHandler(store *registry.Store, gh GitHubReviewClient, sessions SessionVa
 			Name:        "list",
 			Description: listDescription,
 		}, func(ctx context.Context, req *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listOutput, error) {
-			if in.Status != "" && !validStatuses[in.Status] {
-				return nil, listOutput{}, fmt.Errorf("status %q is not a recognized status (watching, merged, closed, stopped)", in.Status)
+			status := in.Status
+			if status == "" {
+				status = registry.StatusWatching
+			}
+			if status != listStatusAll && !validStatuses[status] {
+				return nil, listOutput{}, fmt.Errorf("status %q is not a recognized status (watching, merged, closed, stopped, all)", in.Status)
+			}
+			limit := in.Limit
+			switch {
+			case limit < 0:
+				return nil, listOutput{}, fmt.Errorf("limit %d is negative", limit)
+			case limit == 0:
+				limit = defaultListLimit
+			case limit > maxListLimit:
+				limit = maxListLimit
+			}
+			var after *listCursor
+			if in.Cursor != "" {
+				c, err := decodeListCursor(in.Cursor)
+				if err != nil {
+					return nil, listOutput{}, err
+				}
+				after = &c
 			}
 			sessionID := in.SessionID
 			if sessionID != "" {
@@ -366,12 +495,12 @@ func NewHandler(store *registry.Store, gh GitHubReviewClient, sessions SessionVa
 				if sessionID != "" && r.SessionID != sessionID {
 					continue
 				}
-				if in.Status != "" && r.Status != in.Status {
+				if status != listStatusAll && r.Status != status {
 					continue
 				}
 				filtered = append(filtered, r)
 			}
-			return nil, listOutput{Registrations: filtered}, nil
+			return nil, pageRegistrations(filtered, after, limit), nil
 		})
 
 		mcp.AddTool(server, &mcp.Tool{
